@@ -1,10 +1,10 @@
 # shuntacurosu-plugins
 
-Claude Code のプラグインマーケットプレイスです。
+A plugin marketplace for Claude Code.
 
-## 📦 プラグイン一覧
+## 📦 Plugins
 
-| プラグイン | 説明 | バージョン |
+| Plugin | Description | Version |
 | :--- | :--- | :--- |
-| [hub](plugins/hub/) | 別ホストで動いている自分の Claude Code セッション同士で、中継サーバ経由でメッセージを送り合えるようにします (`/hub:rc on`、`/hub:list-agents`、`@@宛先 本文`)。 | `0.1.0` |
-| [slop-verify](plugins/slop-verify/) | `/code-review` の指摘を差し止め、サンドボックスの中の検証役が事象と実害を確かめてから、検証済みの報告を届けます。 | `0.1.0` |
+| [hub](plugins/hub/) | Lets your own Claude Code sessions on different hosts send messages to each other through a relay server (`/hub:rc on`, `/hub:list-agents`, `@@recipient message`). | `0.1.0` |
+| [slop-verify](plugins/slop-verify/) | Holds back `/code-review` findings until a verifier in a sandbox confirms the event and the real harm, then delivers the verified report. | `0.1.0` |

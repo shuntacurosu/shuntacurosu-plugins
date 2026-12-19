@@ -1,22 +1,22 @@
-/** 名簿の 1 行: rc on している自ユーザーのセッション */
+/** One roster row: a session of this user that is rc on */
 export type Peer = {
-  /** `<name>@<host>`: 宛先として使う名前 */
+  /** `<name>@<host>`: the name to use as a recipient */
   id: string
   name: string
   host: string
   cwd: string
   isBusy: boolean
   isSelf: boolean
-  /** rc on した時刻 (epoch ms) */
+  /** when rc on ran (epoch ms) */
   since: number
 }
 
-/** ハブから届いた 1 通 */
+/** One message from the hub */
 export type Inbound = {
   id: string
   from: string
   to: string
-  /** `user`: 送信側の人が打った / `model`: 送信側の Claude がツールで送った */
+  /** `user`: typed by the person on the sending side / `model`: sent by the sending Claude with a tool */
   author: 'user' | 'model'
   text: string
   sentAt: number

@@ -1,10 +1,10 @@
 #!/bin/bash
-# セッションコンテナの入口。
-#   session (既定): オンボーディング済みの設定を置き、tmux セッション "main" で claude を起動して常駐
-#   それ以外       : 渡されたコマンドをそのまま実行 (claude -p での単発検証用)
+# Entry point of the session container.
+#   session (default): write onboarded settings, start claude in tmux session "main", and keep running
+#   anything else    : run the given command as is (for one-off checks with claude -p)
 set -e
 
-# 対話起動時にログイン/テーマ選択/信頼ダイアログで止まらないようにする
+# Keep an interactive start from stopping at the login, theme choice or trust dialog
 if [ ! -f "$HOME/.claude.json" ]; then
   cat > "$HOME/.claude.json" <<'JSON'
 {
@@ -39,5 +39,5 @@ tmux new-session -d -s main -x 200 -y 50 \
 tmux set-option -t main history-limit 50000 >/dev/null
 tmux set-option -g mouse on >/dev/null
 
-# tmux が生きている間コンテナを生かす
+# Keep the container alive while tmux is alive
 while tmux has-session -t main 2>/dev/null; do sleep 2; done

@@ -1,14 +1,14 @@
-// 中継ハブ本体 (HTTP から独立した純粋なロジック)。
-// ユーザーごとに「rc on したセッション (agent)」の名簿と受信箱を持ち、
-// 異なるホストのセッション同士はここを経由してだけ会話する。
+// The relay hub itself (pure logic, independent of HTTP).
+// It keeps, per user, a roster and inboxes of the sessions (agents) that ran rc on.
+// Sessions on different hosts talk to each other only through here.
 
 import { randomUUID } from 'node:crypto'
 
-// 生きている agent は常にロングポールを張っている。張っていない時間がこれを超えたら落ちたとみなす
-// (poll と poll の間の往復や、届いたメッセージを配っている間のための猶予)。
+// A live agent always holds a long poll. If it goes without one for longer than this, it counts as gone
+// (slack for the round trip between polls and for handing out messages that arrived).
 const GRACE_MS = 10_000
-// 同じ名前で別セッションが名乗ってきたとき、前の持ち主がこれだけ poll していなければ席を譲る
-// (コンテナの強制再起動など、rc off を言えずに消えたセッションの後継)。
+// When another session claims the same name, it takes the seat if the previous owner has not polled for this long
+// (the successor of a session that vanished without saying rc off, such as after a forced container restart).
 const TAKEOVER_MS = 2_000
 const MAX_TEXT = 100_000
 const MAX_INBOX = 200
@@ -53,8 +53,8 @@ export class Hub {
   }
 
   /**
-   * rc on: 名簿に載せる。同じ名前の別セッションが生きていれば -2, -3 … を付ける。
-   * 前の持ち主が消えていれば名前と未読を引き継ぐ (宛先は「その名前の席」なので)。
+   * rc on: put the session on the roster. If another live session has the same name, add -2, -3, ...
+   * If the previous owner is gone, take over its name and unread messages (a recipient is "the seat with that name").
    */
   register(user, { name, host, sessionId, cwd }) {
     if (!isLabel(name) || !isLabel(host)) {
@@ -86,7 +86,7 @@ export class Hub {
     return { agent: id }
   }
 
-  /** rc off / セッション終了 */
+  /** rc off / session end */
   unregister(user, agentId) {
     const agents = this.#agentsOf(user)
     const agent = agents.get(agentId)
@@ -101,7 +101,7 @@ export class Hub {
     return { ok: true }
   }
 
-  /** 自ユーザーの候補一覧。呼ぶ側も rc on していること (双方向通信のため)。 */
+  /** List this user's targets. The caller must also be rc on (messaging goes both ways). */
   list(user, selfId) {
     const agents = this.#prune(user)
     if (!agents.has(selfId)) {
@@ -120,7 +120,7 @@ export class Hub {
     }
   }
 
-  /** 送信: 宛先の受信箱に積み、待っている poll があればすぐ起こす。 */
+  /** Send: queue in the recipient inbox and wake a waiting poll right away. */
   send(user, { from, to, text, author }) {
     const sender = this.#live(user, from)
     sender.lastSeen = this.now()
@@ -150,8 +150,8 @@ export class Hub {
   }
 
   /**
-   * ロングポール: メッセージが来るか waitMs 経つまで待つ。生存確認も兼ねる。
-   * 同じ agent の古い poll は空で返す (最後の 1 本だけが受け取る)。
+   * Long poll: wait until a message arrives or waitMs passes. It also serves as the liveness check.
+   * An older poll from the same agent returns empty (only the latest one receives).
    * @returns {{ promise: Promise<{ messages: object[] }>, cancel: () => void }}
    */
   poll(user, agentId, waitMs) {
@@ -175,7 +175,7 @@ export class Hub {
     return { promise, cancel: () => waiter([]) }
   }
 
-  /** 管理用の一覧: 全ユーザーの候補 (本文は含めない) */
+  /** Admin list: the targets of every user (without message bodies) */
   snapshot() {
     const rows = []
     for (const user of this.users.keys()) {

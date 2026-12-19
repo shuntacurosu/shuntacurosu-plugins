@@ -1,12 +1,12 @@
-// 中継ハブの参考実装 (依存パッケージなし)。
+// Reference implementation of the relay hub (no dependencies).
 //
 //   RC_TOKENS="tokenA:alice,tokenB:bob" PORT=8080 node index.js
 //
-// hub プラグインを入れた各セッションが、ここへ外向きの HTTP だけでつながる。
-// 名簿と受信箱はユーザーごとに分かれ、別ユーザーのセッションは見えも届きもしない。
+// Each session with the hub plugin connects here using only outbound HTTP.
+// Rosters and inboxes are separate per user. A session cannot see or reach another user's sessions.
 //
-// 自分の環境に合わせて差し替えるのは userOf() だけ: リクエストから「誰のセッションか」を返す。
-// この見本は固定のトークン表を引いている。
+// The only thing to replace for your environment is userOf(): it returns whose session a request comes from.
+// This sample looks up a fixed token table.
 
 import { createServer } from 'node:http'
 
@@ -28,7 +28,7 @@ if (TOKENS.size === 0) {
 
 const hub = new Hub()
 
-/** 認証の継ぎ目: Bearer トークンからユーザーを決める。分からなければ 401。 */
+/** Authentication seam: map the Bearer token to a user. 401 if unknown. */
 function userOf(request) {
   const match = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')
   const user = match ? TOKENS.get(match[1]) : undefined
@@ -77,7 +77,7 @@ async function route(request, response, url) {
     case 'GET /poll': {
       const waitMs = Number(url.searchParams.get('wait') ?? 20) * 1000
       const { promise, cancel } = hub.poll(user, url.searchParams.get('agent') ?? '', waitMs)
-      response.on('close', cancel) // セッションが落ちて接続が切れたら、待ちをやめる
+      response.on('close', cancel) // stop waiting if the session dies and the connection drops
       return json(response, 200, await promise)
     }
     default:

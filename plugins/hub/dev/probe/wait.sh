@@ -1,4 +1,4 @@
 #!/bin/bash
-# N 秒かかるだけの「長いコマンド」役
+# Stands in for a "long command" that just takes N seconds
 sleep "${1:-30}"
 echo done

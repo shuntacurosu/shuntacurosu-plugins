@@ -1,19 +1,19 @@
 #!/bin/bash
-# 「mod でターン実行中にメッセージを差し込めるか」を経路別に測り直す。
-# Claude Code を更新して配送の挙動が変わっていないか確かめたいときに使う (モデルを 3 回呼ぶ)。
+# Re-measures, per route, whether a mod can insert a message during a turn.
+# Use it to check that delivery still behaves the same after a Claude Code update (calls the model 3 times).
 #
-#   CLAUDE_CODE_OAUTH_TOKEN=... ./measure.sh            # append / selfsend / submit を順に
-#   CLAUDE_CODE_OAUTH_TOKEN=... ./measure.sh append     # 1 つだけ
+#   CLAUDE_CODE_OAUTH_TOKEN=... ./measure.sh            # append / selfsend / submit in order
+#   CLAUDE_CODE_OAUTH_TOKEN=... ./measure.sh append     # just one
 #
-# 各回、claude -p に 20 秒の Bash を走らせ、開始 8 秒後に probe mod がその経路でメッセージを入れる。
-# 出力の時系列で「inject」と、その後の「turn.step」の時刻を見る。期待値 (2.1.322):
-#   append   … Bash 完了直後の turn.step で読まれ、回答に合言葉 PINEAPPLE-42 が出る
-#   selfsend … isDelivered:false (自分宛ては拒否される)。回答は NONE
-#   submit   … ターン終了後に別ターンとして届く
+# Each run has claude -p run a 20-second Bash, and 8 seconds in the probe mod inserts a message by that route.
+# In the output timeline, look at the time of "inject" and of the "turn.step" after it. Expected (2.1.322):
+#   append   … read at the turn.step right after Bash finishes; the answer contains the codeword PINEAPPLE-42
+#   selfsend … isDelivered:false (sending to self is rejected). The answer is NONE
+#   submit   … arrives as a separate turn after the turn ends
 #
-# 標準の SendMessage との比較は対話セッションが要る: コンテナ内で interactive.sh を 2 回
-# (A none / B none) 起動し、A に `bash /mods/probe/wait.sh 30` を実行させている間に
-# B から SendMessage させ、/tmp/probe-A.log の session.receive と turn.step の時刻を見る。
+# Comparing with the built-in SendMessage needs interactive sessions: in the container, start interactive.sh twice
+# (A none / B none). While A runs `bash /mods/probe/wait.sh 30`,
+# have B send a SendMessage, then compare the session.receive and turn.step times in /tmp/probe-A.log.
 set -eu
 : "${CLAUDE_CODE_OAUTH_TOKEN:?set CLAUDE_CODE_OAUTH_TOKEN}"
 

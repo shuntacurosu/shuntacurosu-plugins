@@ -1,4 +1,4 @@
-# セッションコンテナ: tmux の中で claude を動かす「リモートホスト」1台ぶん
+# Session container: one "remote host" running claude inside tmux
 FROM node:22-bookworm-slim
 
 RUN apt-get update \

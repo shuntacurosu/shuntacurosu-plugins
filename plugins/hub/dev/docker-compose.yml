@@ -1,8 +1,8 @@
-# 開発用の検証環境: 「別ホスト」を別ネットワークのコンテナで模擬する。
-#   alpha (host-a) と bravo / charlie (host-b) は互いに直接は届かず、server だけが両方に居る。
-#   http://localhost:8080 で左にセッション一覧、右に選んだコンテナの xterm + tmux。
+# Test environment for development: containers on separate networks stand in for "separate hosts".
+#   alpha (host-a) and bravo / charlie (host-b) cannot reach each other directly. Only server is on both.
+#   http://localhost:8080 shows the session list on the left and the chosen container's xterm + tmux on the right.
 #
-#   CLAUDE_CODE_OAUTH_TOKEN を環境変数で渡すか、このフォルダの .env (git には入れない) に書いて:
+#   Pass CLAUDE_CODE_OAUTH_TOKEN as an environment variable or put it in .env in this folder (kept out of git), then:
 #     docker compose up -d --build
 name: hub-dev
 
@@ -10,7 +10,7 @@ x-session: &session
   build: ./session
   image: hub-dev-session
   volumes:
-    - ..:/mods/hub:ro # プラグイン本体 (このフォルダの 1 つ上) をそのまま読ませる
+    - ..:/mods/hub:ro # load the plugin itself (one folder up) as is
   depends_on: [server]
   restart: unless-stopped
   stop_grace_period: 2s
@@ -26,13 +26,13 @@ services:
     build:
       context: ./console
       additional_contexts:
-        hubsrc: ../server # 中継ロジックは見本と同じ server/hub.js を使う
+        hubsrc: ../server # the relay logic is the same server/hub.js as the sample
     image: hub-dev-console
     ports: ["8080:8080"]
     environment:
       RC_TOKENS: "dev-token:dev"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock # 各コンテナの tmux に attach するため
+      - /var/run/docker.sock:/var/run/docker.sock # to attach to each container's tmux
     networks: [net-a, net-b]
     restart: unless-stopped
     stop_grace_period: 2s

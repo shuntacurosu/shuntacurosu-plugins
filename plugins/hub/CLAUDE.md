@@ -1,66 +1,66 @@
-# hub — 開発メモ
+# hub — development notes
 
-コードを読めば分かることは書かない。ここにあるのは、読んでも分からない決めごとと、一度はまった落とし穴だけ。
+Nothing here that the code already tells you. This file holds only the decisions you cannot see by reading it, and the traps we already fell into.
 
-## 変更したら必ず
+## After every change
 
 ```bash
-claude plugin validate .        # フックモジュールをエンジンと同じ目で検査する
-(cd server && node --test)      # 中継ロジック
+claude plugin validate .        # checks the hook module the same way the engine does
+(cd server && node --test)      # relay logic
 ```
 
-型チェックは `plugin-authoring` スキルを読み込むと型定義ファイルの場所が示されるので、それと `hooks/` `types/` を `include` した tsconfig で `tsc --noEmit` する。
+For type checking, load the `plugin-authoring` skill. It tells you where the type definition file is. Run `tsc --noEmit` with a tsconfig that `include`s that file plus `hooks/` and `types/`.
 
-配送の動作は検査では分からないので、`dev/` の検証環境で実際に送って確かめる。見るのは 3 つ: 相手が待機中、相手がツール実行中、相手が長い最終回答の生成中。
+The checks cannot tell you how delivery behaves, so send real messages in the `dev/` test environment. Check three cases: the receiver is idle, the receiver is running a tool, and the receiver is generating a long final answer.
 
-## dev/ (利用者は使わない。開発用)
+## dev/ (for development only, not for users)
 
 ```bash
 cd dev
-cp .env.example .env               # CLAUDE_CODE_OAUTH_TOKEN を入れる。.env はコミットしない
-docker compose up -d --build       # http://localhost:8080 に xterm + tmux のコンソール
-./tm.sh say alpha "/hub:rc on"     # コンテナ内の claude を外から操作する (type / say / key / cap)
+cp .env.example .env               # put CLAUDE_CODE_OAUTH_TOKEN in it. Do not commit .env
+docker compose up -d --build       # xterm + tmux console at http://localhost:8080
+./tm.sh say alpha "/hub:rc on"     # drives claude inside a container from outside (type / say / key / cap)
 ./tm.sh cap bravo 20
 ```
 
-- セッションは `alpha@host-a`、`bravo@host-b`、`charlie@host-b`。alpha と bravo/charlie は別ネットワークで、サーバ経由でしか届かない。プラグインはこのフォルダの 1 つ上を読み取り専用でマウントしている。
-- プラグインのファイルを保存すると、動いているセッションはホットリロードする。コマンド (`commands/*.md`) を足し引きしたときは `docker compose restart alpha bravo charlie`。再起動後は `rc on` し直す。
-- スラッシュコマンドと `@@` の確認はモデルを呼ばない。メッセージを実際に届ける確認は受信側でモデルが動く。
-- `dev/console/` は検証専用で、認証が無く docker.sock を握っている。外に出すものではない。中継ロジックは `server/hub.js` をそのまま読み込んでいるので、直すのは `server/` 側だけ。
-- `dev/probe/` は「標準の SendMessage と同じタイミングで届けられる」という設計の根拠を測り直すための別プラグイン。Claude Code を更新して配送が怪しくなったら `dev/probe/measure.sh` (冒頭に期待値あり)。
+- The sessions are `alpha@host-a`, `bravo@host-b` and `charlie@host-b`. alpha and bravo/charlie are on separate networks and reach each other only through the server. The plugin is the folder one level up, mounted read-only.
+- Saving a plugin file hot-reloads the running sessions. After adding or removing a command (`commands/*.md`), run `docker compose restart alpha bravo charlie`. Run `rc on` again after the restart.
+- Checking slash commands and `@@` does not call the model. Checking that a message is actually delivered runs the model on the receiving side.
+- `dev/console/` is for testing only. It has no authentication and holds docker.sock. Never expose it. It loads the relay logic straight from `server/hub.js`, so fix things only in `server/`.
+- `dev/probe/` is a separate plugin that re-measures the basis of the design, namely that messages can be delivered at the same timing as the built-in SendMessage. If delivery looks off after a Claude Code update, run `dev/probe/measure.sh` (expected results are at its top).
 
-## 配送の設計 (変えるなら理由が要る)
+## Delivery design (changing it needs a reason)
 
-受信は標準の SendMessage と同じタイミングにしてある。
+Incoming messages are delivered at the same timing as the built-in SendMessage.
 
-- ターン実行中 → `$.session.append` (user 行)。次のステップでモデルが読む。
-- 待機中 → `$.prompt.submit`。新しいターンになる。
-- 最終ステップ中に追記すると誰も読まないままターンが終わる。`unreadInTurn` が残っていたら `turn.complete` で起こす。「ツールが終われば次のステップが必ず来る」ので、`tool.call` の完了で 0 に戻している。
+- During a turn → `$.session.append` (a user line). The model reads it at the next step.
+- Idle → `$.prompt.submit`. It becomes a new turn.
+- A line appended during the final step is never read before the turn ends. If `unreadInTurn` is still nonzero, `turn.complete` wakes the session. A finished tool always leads to another step, so the completion of `tool.call` resets it to 0.
 
-試して駄目だったもの:
+What we tried that did not work:
 
-- 自セッション宛ての `$.session.send` (標準の配送路に乗せる案) は、セッション ID 指定でもソケット指定でも「自分宛て」として拒否される。
-- `ui.render` の `UserMessage` は、このプラグイン自身が `$.prompt.submit` した行には呼ばれない。待機中に届いた行を畳んで見せることはできない。だから封筒は短くし、読み方の説明は `send_message` ツールの説明文に置いている。
-- `turn.step` はフックしない。モデルの応答ストリームが全部このプラグインを通ることになる。
+- `$.session.send` to the session itself (riding the built-in delivery path) is rejected as "addressed to self", whether you give a session ID or a socket.
+- `ui.render` for `UserMessage` is not called for lines this plugin itself sent with `$.prompt.submit`. A line that arrives while idle cannot be shown collapsed. So the envelope is kept short, and how to read it is explained in the `send_message` tool description.
+- Do not hook `turn.step`. That would route the model's whole response stream through this plugin.
 
-## エンジン側の制約
+## Engine constraints
 
-- `$` を渡せるのは、ファイル直下の関数宣言だけ (クロージャやアロー関数の変数に渡すと validate が落とす)。`$.env.get` の名前と `$.state` の参照は文字列リテラルで書く。
-- `/hub:rc` という名前は `commands/*.md` で宣言して得ている。`$.command.register` は `:` を使えず、素の `rc` は組み込みコマンドの別名と衝突する。代償として `immediate` (ターン実行中の即実行) を指定できない。送信用のスラッシュコマンドを置かず `@@` だけにしているのはこのため。
-- `commands/*.md` の本文は、フックが答えなかったときにだけモデルへ渡る。「プラグインが動いていない」と報告させる文面にしてある。
-- `{ drop }` したプロンプトはエンジンが入力欄に戻す。送信成功時は自分で消している (`clearDraft`)。
-- モジュール変数はリロードで消える。消えて困るのは「on かどうか」だけで、それは `$.state` に置いている。
+- `$` can be passed only to function declarations at the top level of the file (passing it to a closure or to a variable holding an arrow function fails validate). Write `$.env.get` names and `$.state` references as string literals.
+- The name `/hub:rc` comes from declaring it in `commands/*.md`. `$.command.register` cannot use `:`, and a bare `rc` collides with an alias of a built-in command. The cost is that `immediate` (run at once during a turn) cannot be set. That is why there is no slash command for sending, only `@@`.
+- The body of `commands/*.md` reaches the model only when the hook did not answer. It is worded so the model reports that the plugin is not running.
+- The engine puts a `{ drop }`ped prompt back into the input box. On a successful send the plugin clears it itself (`clearDraft`).
+- Module variables are lost on reload. The only thing whose loss matters is whether rc is on, and that lives in `$.state`.
 
-## 名前 `hub` が埋まっている場所
+## Where the name `hub` is baked in
 
-改名するなら全部そろえる: `plugin.json`、`types/index.d.ts` の `PluginState`、`isOnRef`、ツール名 `mcp__hub__*`、`command.run` の照合、利用者向けの文言。
+To rename, change all of them together: `plugin.json`, `PluginState` in `types/index.d.ts`, `isOnRef`, the tool names `mcp__hub__*`, the match in `command.run`, and the user-facing text.
 
 ## server/
 
-- `hub.js` は HTTP を知らない純粋なロジック、`index.js` が HTTP。認証の継ぎ目は `index.js` の `userOf()` だけ。
-- これは公開リポジトリの見本。特定の認証基盤や組織の事情を持ち込まない。依存パッケージも足さない。
-- 生存判定はロングポールが張られているかどうか。`GRACE_MS` と `TAKEOVER_MS` を変えるときは、強制終了されたセッションの後継が同じ名前と未読を引き継げることをテストで確かめる。
+- `hub.js` is pure logic that knows nothing about HTTP. `index.js` is the HTTP part. The only authentication seam is `userOf()` in `index.js`.
+- This is a sample in a public repository. Do not bring in a specific auth system or any organization's specifics. Do not add dependencies either.
+- A session counts as alive while it holds a long poll. When you change `GRACE_MS` or `TAKEOVER_MS`, test that the successor of a killed session can take over its name and unread messages.
 
-## 文書の分担
+## Who reads which document
 
-`README.md` は使う人向けで、操作だけを書く。構成や実装の話はここに書く。
+`README.md` is for users and covers only how to use the plugin. Architecture and implementation notes go here.

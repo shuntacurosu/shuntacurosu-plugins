@@ -1,10 +1,10 @@
-// 検証用 mod: ターン実行中に「外から来たメッセージ」を差し込めるかを経路別に測る。
-//   PROBE_MODE=append   -> $.session.append (user 行をその場で追記)
-//   PROBE_MODE=selfsend -> $.session.send を自セッション宛てに (純正 SendMessage の配送路)
-//   PROBE_MODE=udsself  -> $.session.send を自分の uds ソケット宛てに
-//   PROBE_MODE=submit   -> $.prompt.submit (アイドル待ちのキュー)
-//   PROBE_MODE=none     -> 何もしない (対照)
-// 最初のターン開始から PROBE_DELAY_MS 後に 1 回だけ注入し、時系列を /tmp/probe.log に残す。
+// Test mod: measures, per route, whether a "message from outside" can be inserted during a turn.
+//   PROBE_MODE=append   -> $.session.append (append a user line on the spot)
+//   PROBE_MODE=selfsend -> $.session.send to this session (the built-in SendMessage delivery path)
+//   PROBE_MODE=udsself  -> $.session.send to its own uds socket
+//   PROBE_MODE=submit   -> $.prompt.submit (the queue that waits for idle)
+//   PROBE_MODE=none     -> do nothing (control)
+// Injects once, PROBE_DELAY_MS after the first turn starts, and writes the timeline to /tmp/probe.log.
 import type { EngineInterface, Register } from 'claude-code'
 
 let logPath = ''
@@ -35,7 +35,7 @@ async function inject($: EngineInterface, mode: string): Promise<void> {
       const result = await $.session.send({ to: { sessionId }, text: SECRET })
       await log($, `inject selfsend -> ${JSON.stringify(result)}`)
     } else if (mode === 'udsself') {
-      // 自プロセスのピア用ソケットを直接名指しする
+      // name this process's peer socket directly
       const { stdout } = await $.process.run(['sh', '-c', 'echo $PPID'])
       const to = `uds:/tmp/cc-socks/${stdout.trim()}.sock`
       const result = await $.session.send({ to, text: SECRET })

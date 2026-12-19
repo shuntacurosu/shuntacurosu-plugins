@@ -63,7 +63,7 @@ test("users never see or reach each other's sessions", () => {
 
 test('a second live session with the same name gets a suffix; the same session keeps its id', () => {
   const { hub, a } = setup()
-  hub.poll('u1', a, 20_000) // s1 は生きていて poll 中
+  hub.poll('u1', a, 20_000) // s1 is alive and polling
   assert.equal(hub.register('u1', { name: 'alpha', host: 'host-a', sessionId: 'other', cwd: '/' }).agent, 'alpha-2@host-a')
   assert.equal(hub.register('u1', { name: 'alpha', host: 'host-a', sessionId: 's1', cwd: '/' }).agent, 'alpha@host-a')
 })
@@ -71,7 +71,7 @@ test('a second live session with the same name gets a suffix; the same session k
 test('a session killed without rc off gives its name and unread messages to its successor', async () => {
   const { hub, a, b, advance } = setup()
   const dying = hub.poll('u1', b, 20_000)
-  dying.cancel() // コンテナが落ちて接続が切れた
+  dying.cancel() // the container died and the connection dropped
   advance(1_000)
   hub.send('u1', { from: a, to: b, text: 'sent while bravo restarts', author: 'user' })
   advance(4_000)
@@ -99,7 +99,7 @@ test('re-registering the same session keeps its unread messages', async () => {
 
 test('an agent that stops polling drops off the list, and sends to it fail', () => {
   const { hub, a, b, advance } = setup()
-  hub.poll('u1', a, 20_000) // a は poll を張っていて生きている。b は何もしていない
+  hub.poll('u1', a, 20_000) // a holds a poll and is alive. b does nothing
   advance(30_000)
   assert.deepEqual(hub.list('u1', a).agents.map(agent => agent.id), ['alpha@host-a'])
   assert.throws(() => hub.send('u1', { from: a, to: b, text: 'hi', author: 'user' }), error => error.status === 404)
