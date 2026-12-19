@@ -1,0 +1,10 @@
+{
+  "name": "slop-verify",
+  "version": "0.1.0",
+  "description": "Holds back /code-review findings until an execution-capable verifier has proved event and harm, then hands back the verified report.",
+  "author": {
+    "name": "shuntacurosu"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
