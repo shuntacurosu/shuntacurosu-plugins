@@ -17,7 +17,7 @@ function world($: any, on: any, { os = 'Windows_NT', sandbox = true }: { os?: st
 test('the verifier is refused Bash and pointed to PowerShell', async ($, on) => {
   world($, on)
   const r = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'verifier-1' })
-  expect(r.deny).toContain('PowerShell ツールで実行してください')
+  expect(r.deny).toContain('Run the same thing with the PowerShell tool')
 })
 
 test('the verifier cannot read or write outside its worktree', async ($, on) => {

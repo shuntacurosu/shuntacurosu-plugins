@@ -35,7 +35,7 @@ const PLATFORMS = {
     },
     explain(code) {
       if (code !== -1073741502 && code !== 3221225794) return '';
-      return '\n[slop-verify] 終了コード 0xC0000142: このサンドボックスの中では起動できないプログラムです（Git Bash の bash.exe・sh.exe など）。同じことを PowerShell のコマンドで書いてください。';
+      return '\n[slop-verify] Exit code 0xC0000142: this program cannot start inside this sandbox (for example, Git Bash bash.exe or sh.exe). Write the same thing as PowerShell commands.';
     },
     killLeftovers: () => 0,
   },
@@ -138,8 +138,8 @@ function clip(text, file) {
   if (text.length <= MAX_INLINE) return { text };
   fs.writeFileSync(file, text);
   const half = MAX_INLINE / 2;
-  return { text: text.slice(0, half) + '\n\n[slop-verify] 出力が長いので中ほどを省いた（' + text.length
-    + ' 文字）。全文: ' + file.replace(/\\/g, '/') + '\n\n' + text.slice(-half), file };
+  return { text: text.slice(0, half) + '\n\n[slop-verify] The output is long, so the middle was left out (' + text.length
+    + ' characters). Full text: ' + file.replace(/\\/g, '/') + '\n\n' + text.slice(-half), file };
 }
 
 async function main() {
@@ -187,7 +187,7 @@ async function main() {
   let stderr = s.stderr();
   if (stderr.includes(TIMEOUT_MARK)) { timedOut = true; stderr = stderr.split(TIMEOUT_MARK + '\n').join(''); }
   stderr += OS.explain(code);
-  if (timedOut) stderr += '\n[slop-verify] ' + timeoutMs + ' ミリ秒で打ち切った（timeout を大きくするか、処理を分けてください。最大 540000）。';
+  if (timedOut) stderr += '\n[slop-verify] Stopped after ' + timeoutMs + ' ms (raise the timeout or split the work; max 540000).';
   const so = clip(stdout, path.join(spec.cmdDir, id + '.stdout.txt'));
   const se = clip(stderr, path.join(spec.cmdDir, id + '.stderr.txt'));
   const res = { code, stdout: so.text, stderr: se.text, timedOut, ms, id, ...(killed ? { killedLeftovers: killed } : {}) };
