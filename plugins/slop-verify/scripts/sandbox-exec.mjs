@@ -3,11 +3,12 @@
 // (a process container on Windows), so that it can write only where the spec allows.
 //
 // Usage:
-//   node sandbox-exec.mjs --probe
+//   node sandbox-exec.mjs --probe --sdk-dir <dir>
 //   node sandbox-exec.mjs --spec <sandbox.json> [--timeout-ms <ms>] [--log <commands.jsonl>]   (command on stdin)
 //
 // sandbox.json (written by verify-findings.mjs prepare):
-//   { cwd, shell, rw: [], ro: [], deny: [], env: {}, cmdDir }
+//   { cwd, shell, rw: [], ro: [], deny: [], env: {}, cmdDir, sdkDir }
+// sdkDir holds node_modules/@microsoft/mxc-sdk, which prepare installs on first use.
 // The command is written to <cmdDir>/<id>.ps1 and run by the shell (pwsh) in the sandbox.
 // Prints one JSON object: { code, stdout, stderr, timedOut, ms, id }.
 // Exit code: 0 when the sandbox ran (the command's own exit code is in "code"),
@@ -15,6 +16,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const MAX_INLINE = 30000;
 const STATUS_DLL_INIT_FAILED = [-1073741502, 3221225794];
@@ -46,13 +48,15 @@ function parseArgs(argv) {
   return a;
 }
 
-async function sdk() {
-  try { return await import('@microsoft/mxc-sdk'); }
+async function sdk(sdkDir) {
+  if (!sdkDir) return { loadError: 'no SDK folder given' };
+  const entry = path.join(sdkDir, 'node_modules', '@microsoft', 'mxc-sdk', 'dist', 'index.js');
+  try { return await import(pathToFileURL(entry).href); }
   catch (e) { return { loadError: String(e && e.message || e) }; }
 }
 
-async function probe() {
-  const m = await sdk();
+async function probe(sdkDir) {
+  const m = await sdk(sdkDir);
   if (m.loadError) return { available: false, reason: 'mxc-sdk not installed: ' + m.loadError };
   try {
     const s = m.getPlatformSupport();
@@ -71,12 +75,12 @@ function clip(text, file) {
 
 async function main() {
   const a = parseArgs(process.argv.slice(2));
-  if (a.probe) { console.log(JSON.stringify(await probe())); return 0; }
+  if (a.probe) { console.log(JSON.stringify(await probe(a['sdk-dir']))); return 0; }
   if (!a.spec) throw new Error('--spec is required');
   const spec = JSON.parse(fs.readFileSync(a.spec, 'utf8'));
   const command = fs.readFileSync(0, 'utf8');
   const timeoutMs = Math.max(1000, Number(a['timeout-ms'] || 120000));
-  const m = await sdk();
+  const m = await sdk(spec.sdkDir);
   const support = m.loadError ? { isSupported: false } : m.getPlatformSupport();
   if (!support.isSupported) {
     console.log(JSON.stringify({ unavailable: m.loadError || support.reason || 'MXC is not supported here' }));

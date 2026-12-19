@@ -220,11 +220,39 @@ function composeDelivery(run, findings, verdicts) {
   return L.join('\n') + '\n';
 }
 
-function sandboxProbe() {
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--probe'],
+// The MXC SDK (with node-pty and native binaries, about 90 MB) is installed on first
+// use into <work-root>/mxc-sdk rather than shipped with the plugin. Windows only for now.
+const MXC_SDK = '@microsoft/mxc-sdk@0.8.0';
+
+function ensureSdk(workRoot) {
+  const sdkDir = path.join(workRoot, 'mxc-sdk');
+  const marker = path.join(sdkDir, 'node_modules', '@microsoft', 'mxc-sdk', 'package.json');
+  if (fs.existsSync(marker)) return { sdkDir };
+  const tmp = sdkDir + '.tmp-' + process.pid;
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.mkdirSync(tmp, { recursive: true });
+  const t0 = Date.now();
+  const r = spawnSync('npm', ['install', '--prefix', tmp, '--no-audit', '--no-fund', '--no-save', MXC_SDK],
+    { windowsHide: true, encoding: 'utf8', shell: process.platform === 'win32' });
+  const install = { ms: Date.now() - t0, exit: r.status };
+  if (r.status !== 0) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    return { sdkDir, install, error: 'npm install ' + MXC_SDK + ' failed: ' + ((r.stderr || '') + (r.stdout || '')).trim().slice(-500) };
+  }
+  // another run may have finished first; either copy works
+  try { fs.renameSync(tmp, sdkDir); } catch { fs.rmSync(tmp, { recursive: true, force: true }); }
+  return { sdkDir, install };
+}
+
+function sandboxProbe(workRoot) {
+  if (process.platform !== 'win32') return { available: false, reason: 'the MXC sandbox runs on Windows only in this version' };
+  const s = ensureSdk(workRoot);
+  if (s.error) return { available: false, reason: s.error, install: s.install };
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--probe', '--sdk-dir', s.sdkDir],
     { windowsHide: true, encoding: 'utf8' });
   const line = (r.stdout || '').trim().split('\n').filter(l => l.startsWith('{')).pop();
-  try { return JSON.parse(line); } catch { return { available: false, reason: 'probe failed: ' + (r.stderr || r.stdout || r.status) }; }
+  try { return { ...JSON.parse(line), sdkDir: slash(s.sdkDir), install: s.install }; }
+  catch { return { available: false, reason: 'probe failed: ' + (r.stderr || r.stdout || r.status) }; }
 }
 
 function findShell() {
@@ -323,8 +351,8 @@ async function prepare(argv) {
     run.copiedIgnored = copyIgnored(setup.copyIgnored, repo, wt);
     run.python = setup.python ? { python: setup.python, pythonpath: slash(path.join(wt, setup.pythonpath)) } : null;
 
-    run.sandbox = sandboxProbe();
-    const spec = sandboxSpec(setup, repo, wt, run.python);
+    run.sandbox = sandboxProbe(workRoot);
+    const spec = { ...sandboxSpec(setup, repo, wt, run.python), sdkDir: run.sandbox.sdkDir };
     fs.writeFileSync(path.join(out, 'sandbox.json'), JSON.stringify(spec, null, 2) + '\n');
 
     run.policyPath = slash(a.policy ? path.resolve(a.policy) : path.join(ROOT, 'policy', 'REVIEW.md'));
