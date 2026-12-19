@@ -212,7 +212,7 @@ function composeDelivery(run, findings, verdicts) {
     sec('検証中に見つかった別の問題', verdicts.filter(v => v.origin === 'new'));
   } else {
     L.push('[slop-verify] 直前の /code-review の指摘 ' + findings.length + ' 件の検証は、完了しませんでした（状態: ' + run.status
-      + (run.error ? '、' + String(run.error).split('\n')[0] : '') + '）。');
+      + (run.error ? '、' + String(run.error).split(/\r?\n/)[0] : '') + '）。');
     for (const n of run.notes || []) L.push('注意: ' + n);
     L.push('以下はレビューの指摘そのもので、未検証です。', '', '```json', JSON.stringify(findings, null, 2), '```', '');
   }
@@ -357,9 +357,9 @@ async function prepare(argv) {
 
     run.policyPath = slash(a.policy ? path.resolve(a.policy) : path.join(ROOT, 'policy', 'REVIEW.md'));
     const policy = fs.readFileSync(run.policyPath, 'utf8');
-    run.policy = policy.split('\n')[0].replace(/^#\s*/, '');
+    run.policy = policy.split(/\r?\n/)[0].replace(/^#\s*/, '');
     const template = fs.readFileSync(path.join(ROOT, 'templates', 'wrapper.md'), 'utf8');
-    run.wrapper = template.split('\n')[0].replace(/^#\s*/, '');
+    run.wrapper = template.split(/\r?\n/)[0].replace(/^#\s*/, '');
     const vals = {
       WORKTREE: wt, OUTDIR: wt + '/slop-exp', COMMIT: run.commit, PYTHON_ENV: pythonText(run.python),
       SANDBOX: sandboxText(run.sandbox, wt), REPO_RULES: setup.rules.map(r => '- ' + r).join('\n'),
