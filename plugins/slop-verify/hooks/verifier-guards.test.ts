@@ -1,6 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-// The guards on the verifier subagent's tool calls (tool.call in register.ts).
 const WT = 'D:/wt/run-1'
 const RUN = {
   runId: 'run-1', out: 'D:/out/run-1', cwd: 'D:/repo', sessionId: 's1', profile: 'pytest', count: 1,
@@ -10,9 +9,7 @@ const RUN = {
 function world($: any, on: any) {
   mock.store(on, { 'subagent-runs': { 'run-1': RUN } })
   mock.env(on, { OS: 'Windows_NT' })
-  // beneath the plugin: a call that gets through is answered here
   on('tool.call', () => ({ result: 'reached' }))
-  // sandbox-exec.mjs, as tool.run calls it for the verifier's PowerShell
   on('process.run', () => ({ value: { exitCode: 0, stderr: '',
     stdout: JSON.stringify({ code: 3, stdout: 'in the sandbox', stderr: 'oops', timedOut: false, ms: 5, id: 'x' }) } }))
 }

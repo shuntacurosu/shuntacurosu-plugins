@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-// slop-verify runner: the steps around the verifier subagent that the mod
-// (hooks/register.ts) runs for each /code-review.
-//
-//   node verify-findings.mjs prepare --repo <path> --findings <file|-> --scope <text>
-//        --work-root <dir> [--out <dir>] [--policy <path>] [--run-id <id>]
-//     -> <out>/run.json status "prepared": a throwaway worktree, prompt.md,
-//        sandbox.json (MXC policy for sandbox-exec.mjs) and the original
-//        checkout's state before the run
-//
-//   node verify-findings.mjs finish --out <dir> [--agent-status completed|failed|stopped]
-//        [--cost-usd <usd>] [--reason <text>] [--keep]
-//     -> checks, collection of report.md / verdicts.json, <out>/delivery.md (the
-//        text handed back to the session), removal of the worktree
-//
-// --findings -: read the findings from standard input.
-
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -63,8 +47,6 @@ function parseFindings(text) {
   return v.map((f, i) => haveIds ? f : { id: i + 1, ...f });
 }
 
-// The tree of the working tree (tracked changes + untracked, not ignored files), built
-// without touching the user's index or files: a throwaway index file builds it.
 function snapshotTree(repo) {
   const gitDir = git(repo, ['rev-parse', '--absolute-git-dir']);
   const idx = path.join(gitDir, 'slop-verify-index-' + process.pid + '-' + Math.random().toString(16).slice(2, 6));
@@ -78,7 +60,6 @@ function snapshotTree(repo) {
   }
 }
 
-// Commit the working tree on top of HEAD.
 function snapshotCommit(repo) {
   const tree = snapshotTree(repo);
   const who = { GIT_AUTHOR_NAME: 'slop-verify', GIT_AUTHOR_EMAIL: 'slop-verify@localhost',
@@ -86,8 +67,6 @@ function snapshotCommit(repo) {
   return git(repo, ['commit-tree', tree, '-p', 'HEAD', '-m', 'slop-verify snapshot'], { env: who });
 }
 
-// The original checkout's state, to tell after the run whether anything wrote to it.
-// Ignored files (.venv, caches) are not covered.
 function originalState(repo) {
   const ref = git(repo, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true });
   return { head: git(repo, ['rev-parse', 'HEAD']), ref: ref.status === 0 ? ref.stdout.trim() : null, tree: snapshotTree(repo) };
@@ -102,15 +81,6 @@ function compareOriginal(repo, before) {
   return { unchanged: !headMoved && !refChanged && changed.length === 0, headMoved, refChanged, changed: changed.slice(0, 50), after };
 }
 
-// What the verifier needs from the repo. Found from the repo itself, and overridable
-// key by key in <repo>/.claude/slop-verify.json:
-//   python        interpreter path (default: the repo's .venv, if any)
-//   pythonpath    folder, relative to the repo, that goes on PYTHONPATH (default: src, if any, else .)
-//   copyIgnored   files git ignores but the code needs, relative to the repo
-//                 (default: the ignored .py files under pythonpath, such as a generated _version.py)
-//   submodules    initialize submodules in the copy (default: the repo has .gitmodules)
-//   rules         extra rules for the verifier, one sentence each
-//   sandboxReadonly  extra folders the sandboxed commands may read
 function repoSetup(repo) {
   const cfgPath = path.join(repo, '.claude', 'slop-verify.json');
   const cfg = fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, 'utf8')) : {};
@@ -173,8 +143,6 @@ function validateVerdicts(v, reviewIds) {
 
 const firstSentence = s => String(s || '').split(/(?<=[.。])\s/)[0].slice(0, 300);
 
-// The text handed back to the session: verified findings grouped by severity, or,
-// when the run did not produce verdicts, the review's own findings marked unverified.
 function composeDelivery(run, findings, verdicts) {
   const L = [];
   const meta = '検証基準: ' + (run.policy || '?') + '、' + (run.durationMin ?? '?') + ' 分、'
@@ -220,8 +188,6 @@ function composeDelivery(run, findings, verdicts) {
   return L.join('\n') + '\n';
 }
 
-// The MXC SDK (with node-pty and native binaries, about 90 MB) is installed on first
-// use into <work-root>/mxc-sdk rather than shipped with the plugin. Windows only for now.
 const MXC_SDK = '@microsoft/mxc-sdk@0.8.0';
 
 function ensureSdk(workRoot) {
@@ -239,7 +205,6 @@ function ensureSdk(workRoot) {
     fs.rmSync(tmp, { recursive: true, force: true });
     return { sdkDir, install, error: 'npm install ' + MXC_SDK + ' failed: ' + ((r.stderr || '') + (r.stdout || '')).trim().slice(-500) };
   }
-  // another run may have finished first; either copy works
   try { fs.renameSync(tmp, sdkDir); } catch { fs.rmSync(tmp, { recursive: true, force: true }); }
   return { sdkDir, install };
 }
@@ -264,8 +229,6 @@ function findShell() {
   throw new Error('neither pwsh nor powershell was found on PATH');
 }
 
-// MXC policy for sandbox-exec.mjs: write only to the worktree; read the tools the
-// verifier needs (Python, Git, the shell, the repository's .git for git log/diff).
 function sandboxSpec(setup, repo, wt, py) {
   const ro = new Set();
   const add = p => { if (p) ro.add(slash(path.resolve(p)).replace(/\/$/, '')); };
@@ -381,8 +344,6 @@ async function prepare(argv) {
   }
 }
 
-// The verdicts array from the verifier's final answer, when it wrote no verdicts.json:
-// a bare array, an object holding one under "verdicts" or "findings", or a JSON block.
 function verdictsFromText(text) {
   const tryParse = s => { try { return JSON.parse(s); } catch { return undefined; } };
   const pick = v => (Array.isArray(v) ? v : v && (Array.isArray(v.verdicts) ? v.verdicts : Array.isArray(v.findings) ? v.findings : undefined));
@@ -392,7 +353,6 @@ function verdictsFromText(text) {
     const v = pick(tryParse(m[1]));
     if (v) return v;
   }
-  // last resort: the outermost [...] (an answer whose wrapping object is cut short)
   const i = text.indexOf('['), j = text.lastIndexOf(']');
   return i >= 0 && j > i ? pick(tryParse(text.slice(i, j + 1))) || null : null;
 }

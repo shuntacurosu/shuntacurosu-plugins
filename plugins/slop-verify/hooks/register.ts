@@ -1,26 +1,6 @@
 import type { Register } from 'claude-code'
 import type { SubRun } from '../types'
 
-// slop-verify mod: hold back /code-review's report until a verifier subagent has
-// proved (or failed to prove) each finding, then hand back the verified report.
-//
-// 1. skill.prompt (code-review) -> remember the skill text
-// 2. turn.start of a subagent whose text is that skill text -> it is the reviewer
-// 3. turn.complete of the reviewer -> keep e.answer (all findings, nits included)
-// 4. agent.report of the reviewer -> queue a run in $.store and hand the parent a
-//    notice with no findings in it instead of the review's report
-// 5. a 15 s tick runs each run through its phases:
-//    prepare (bin/verify-findings.mjs prepare: worktree, prompt, MXC policy)
-//    -> spawn this plugin's verifier subagent in that worktree (cwd; the engine's
-//       worktree isolation is not used: a mod's own spawn never reaches its own
-//       vcs.isolate hook, so the engine would make a copy of its own)
-//    -> agent.report consumes its report -> finish (checks, delivery.md, cleanup)
-//    -> submit delivery.md as a new prompt
-// On Windows the verifier's PowerShell commands run in an MXC sandbox (tool.run ->
-// bin/sandbox-exec.mjs); Bash is refused with a pointer to PowerShell, and
-// Read/Write/Edit/Grep/Glob outside the worktree are refused. Runs left by an ended
-// session are finished as stopped and handed back unverified.
-
 let subLeft = 0
 function showStatus($: any) {
   $.ui.status(subLeft ? `検証中 ${subLeft} 件` : undefined)
@@ -36,12 +16,12 @@ function parseFindings(text: string): Array<Record<string, unknown>> {
     try {
       const v = JSON.parse(m[1] ?? '')
       if (Array.isArray(v)) return v
-    } catch { /* not this block */ }
+    } catch {}
   }
   try {
     const v = JSON.parse(text.trim())
     if (Array.isArray(v)) return v
-  } catch { /* none */ }
+  } catch {}
   return []
 }
 
@@ -90,7 +70,6 @@ async function allRuns($: any): Promise<Record<string, SubRun>> {
   return ((await $.store.get(SUB_KEY)) ?? {}) as Record<string, SubRun>
 }
 
-// Read-modify-write of one run, retried on a concurrent write.
 async function updateRun($: any, runId: string, fn: (r: SubRun | undefined) => SubRun | undefined): Promise<SubRun | undefined> {
   for (let i = 0; i < 8; i++) {
     const held = await $.store.get(SUB_KEY, { isVersioned: true })
@@ -128,7 +107,7 @@ async function sessionCost($: any): Promise<number | undefined> {
 
 function lastJson(text: string): any {
   const t = text.trim()
-  try { return JSON.parse(t) } catch { /* not whole */ }
+  try { return JSON.parse(t) } catch {}
   const i = t.lastIndexOf('\n{')
   try { return JSON.parse(i >= 0 ? t.slice(i + 1) : t) } catch { return undefined }
 }
@@ -138,6 +117,9 @@ async function registerVerifier($: any) {
   const effort = (await $.env.get('SLOP_VERIFY_EFFORT')) || 'xhigh'
   const maxTurns = Number((await $.env.get('SLOP_VERIFY_MAX_TURNS')) || 400)
   const windows = (await $.env.get('OS')) === 'Windows_NT'
+  // No isolation: 'worktree'. The engine never passes a mod's own spawn to that mod's
+  // vcs.isolate hook (re-entry), so it would copy from origin/main or HEAD instead of
+  // the snapshot. The worktree goes in as cwd, and tool.call fences the verifier into it.
   const { agent } = await $.agent.register({
     name: 'verifier',
     description: 'slop-verify が内部で使う検証役。自分から呼び出さない。',
@@ -190,7 +172,6 @@ async function startRun($: any, run: SubRun) {
     return
   }
   if (prepared.status !== 'prepared') {
-    // prepare wrote delivery.md with the findings marked unverified
     await setPhase($, run.runId, 'finished')
     return
   }
@@ -249,7 +230,6 @@ async function tick($: any) {
     for (const run of Object.values(await allRuns($))) {
       if (run.phase === 'delivered') continue
       if (run.sessionId !== sid) {
-        // left by an ended session: its subagent stopped with it
         if (run.cwd !== cwd) continue
         await updateRun($, run.runId, r => (r ? { ...r, sessionId: sid } : undefined))
         if (run.phase === 'queued' || run.phase === 'preparing') {
@@ -279,12 +259,11 @@ async function tick($: any) {
   }
 }
 
-// Where copies and run records live: this plugin's data folder, kept across updates.
 async function workRoot($: any): Promise<string> {
   try {
     const dir = (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA
     if (dir) return dir.replace(/\\/g, '/')
-  } catch { /* no data folder: fall back to the temp folder */ }
+  } catch {}
   const tmp = (await $.env.get('TEMP')) ?? (await $.env.get('TMPDIR')) ?? '/tmp'
   return tmp.replace(/\\/g, '/') + '/slop-verify'
 }
@@ -304,7 +283,6 @@ async function queueRun($: any, answer: string, count: number): Promise<string> 
   return out
 }
 
-// Whether a path (absolute, or relative to the worktree) stays inside the worktree.
 function isInside(root: string, p: string): boolean {
   const norm = (s: string) => {
     const parts: string[] = []
@@ -321,7 +299,6 @@ function isInside(root: string, p: string): boolean {
   return q === r || q.startsWith(r + '/')
 }
 
-// A Git Bash or WSL program where a command starts, or a path to bash.exe / sh.exe.
 function looksLikeBash(command: string): boolean {
   if (/(^|[\\/'"\s])(bash|sh|wsl)\.exe\b/i.test(command)) return true
   return /(^|[;|({]\s*|&\s*)(bash|sh|wsl)(\s|$)/im.test(command)
@@ -355,14 +332,11 @@ export const register: Register = (on) => {
     return { text: notice(findings, out) }
   })
 
-  // The verifier type is this plugin's own: keep it out of the model's agent listing.
   on('agent.offer', async ($, e, next) => {
     if (verifierType !== undefined && e.agent === verifierType) return { isOffered: false }
     return next(e)
   })
 
-  // Bash is refused with a pointer to PowerShell; so are background and Git Bash runs,
-  // and file tools pointed outside the worktree (the verifier works blind to the rest).
   on('tool.call', async ($, e, next) => {
     if (e.agentId === undefined) return next(e)
     const run = await runOfAgent($, e.agentId)
@@ -380,8 +354,6 @@ export const register: Register = (on) => {
     return next(e)
   })
 
-  // Once the call is allowed (auto mode judged the command as written), run it in the
-  // MXC sandbox instead of the host shell.
   on('tool.run', { tool: 'PowerShell' }, async ($, e, next) => {
     if (e.agentId === undefined) return next(e)
     const run = await runOfAgent($, e.agentId)
@@ -423,7 +395,8 @@ export const register: Register = (on) => {
     const r = await next(e)
     const mine = await runOfAgent($, e.agentId)
     if (mine) {
-      // Not $.prompt.submit here: it would wait on the turn this hook holds. The tick delivers.
+      // Not $.prompt.submit here: the engine refuses it while this hook holds the turn,
+      // and skips the hook. The tick delivers.
       await $.fs.write(mine.out + '/raw/final.txt', e.text)
       const costAfter = await sessionCost($)
       if (mine.phase === 'spawned' && !mine.late) {

@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// slop-verify: run one shell command of the verifier inside a Microsoft MXC sandbox
-// (a process container on Windows), so that it can write only where the spec allows.
-//
-// Usage:
-//   node sandbox-exec.mjs --probe --sdk-dir <dir>
-//   node sandbox-exec.mjs --spec <sandbox.json> [--timeout-ms <ms>] [--log <commands.jsonl>]   (command on stdin)
-//
-// sandbox.json (written by verify-findings.mjs prepare):
-//   { cwd, shell, rw: [], ro: [], deny: [], env: {}, cmdDir, sdkDir }
-// sdkDir holds node_modules/@microsoft/mxc-sdk, which prepare installs on first use.
-// The command is written to <cmdDir>/<id>.ps1 and run by the shell (pwsh) in the sandbox.
-// Prints one JSON object: { code, stdout, stderr, timedOut, ms, id }.
-// Exit code: 0 when the sandbox ran (the command's own exit code is in "code"),
-// 2 on a usage error, 3 when MXC is not available on this machine.
-
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,8 +7,6 @@ const MAX_INLINE = 30000;
 const STATUS_DLL_INIT_FAILED = [-1073741502, 3221225794];
 const BOM = '\u{feff}';
 
-// Variables passed from this process into the sandbox; everything else (tokens, the
-// session's own variables) stays out. A spec may name more in passEnv.
 const PASS_ENV = ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
   'USERPROFILE', 'USERNAME', 'USERDOMAIN', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
   'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'COMMONPROGRAMFILES',
@@ -99,7 +82,6 @@ async function main() {
     '',
   ].join('\r\n');
   fs.writeFileSync(ps1, BOM + prelude + command.replace(/\r?\n/g, '\r\n') + '\r\n');
-  // exit code: the last native command's, else 1 when the command wrote any PowerShell error.
   const inner = "& { $slopErrors = $Error.Count; . '" + ps1.replace(/'/g, "''") + "'; if ($LASTEXITCODE) { exit $LASTEXITCODE } elseif ($Error.Count -gt $slopErrors) { exit 1 } }";
   const commandLine = '"' + spec.shell + '" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + inner.replace(/"/g, '\\"') + '"';
 
@@ -125,7 +107,7 @@ async function main() {
   child.stdout?.on('data', d => out.push(Buffer.from(d)));
   child.stderr?.on('data', d => err.push(Buffer.from(d)));
   let timedOut = false;
-  const guard = setTimeout(() => { timedOut = true; try { child.kill(); } catch { /* gone */ } }, timeoutMs + 15000);
+  const guard = setTimeout(() => { timedOut = true; try { child.kill(); } catch {} }, timeoutMs + 15000);
   const code = await new Promise(res => { child.on('close', c => res(c)); child.on('error', e => { err.push(Buffer.from(String(e))); res(-1); }); });
   clearTimeout(guard);
   const ms = Date.now() - t0;
