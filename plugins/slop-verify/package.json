@@ -1,0 +1,9 @@
+{
+  "name": "slop-verify-bin",
+  "private": true,
+  "type": "module",
+  "description": "Runtime dependencies of slop-verify/bin (the MXC sandbox for the subagent engine).",
+  "dependencies": {
+    "@microsoft/mxc-sdk": "0.8.0"
+  }
+}

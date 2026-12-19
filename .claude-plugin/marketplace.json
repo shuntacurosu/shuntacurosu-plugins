@@ -14,6 +14,15 @@
             "author": {
                 "name": "shuntacurosu"
             }
+        },
+        {
+            "name": "slop-verify",
+            "source": "./plugins/slop-verify",
+            "description": "Holds back /code-review findings until a sandboxed verifier subagent has proved event and harm, then hands back the verified report.",
+            "version": "0.1.0",
+            "author": {
+                "name": "shuntacurosu"
+            }
         }
     ]
 }

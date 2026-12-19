@@ -1,0 +1,20 @@
+{
+  "name": "pytest",
+  "tmpRoot": "D:/Workspace/tmp/e8",
+  "python": {
+    "reuse": "{repo}/.venv/Scripts/python.exe",
+    "sync": "{worktree}/.venv/Scripts/python.exe",
+    "pythonpath": "{worktree}/src",
+    "lockFiles": [
+      "pyproject.toml"
+    ]
+  },
+  "copyIgnored": [
+    "src/_pytest/_version.py"
+  ],
+  "submodules": false,
+  "rules": [],
+  "sandbox": {
+    "readonly": []
+  }
+}
