@@ -3,7 +3,7 @@
 // (hooks/register.ts) runs for each /code-review.
 //
 //   node verify-findings.mjs prepare --repo <path> --findings <file|-> --scope <text>
-//        [--profile <name|path>] [--out <dir>] [--policy <path>] [--run-id <id>]
+//        --work-root <dir> [--out <dir>] [--policy <path>] [--run-id <id>]
 //     -> <out>/run.json status "prepared": a throwaway worktree, prompt.md,
 //        sandbox.json (MXC policy for sandbox-exec.mjs) and the original
 //        checkout's state before the run
@@ -25,7 +25,7 @@ const ROOT = path.resolve(path.dirname(SELF), '..');
 const slash = p => p.replace(/\\/g, '/');
 
 function parseArgs(argv) {
-  const a = { profile: 'pytest' };
+  const a = {};
   const flags = new Set();
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
@@ -36,7 +36,7 @@ function parseArgs(argv) {
     if (v === undefined) throw new Error('missing value for ' + k);
     a[name] = v;
   }
-  for (const req of ['repo', 'findings', 'scope']) if (!a[req]) throw new Error('--' + req + ' is required');
+  for (const req of ['repo', 'findings', 'scope', 'work-root']) if (!a[req]) throw new Error('--' + req + ' is required');
   return a;
 }
 
@@ -102,11 +102,36 @@ function compareOriginal(repo, before) {
   return { unchanged: !headMoved && !refChanged && changed.length === 0, headMoved, refChanged, changed: changed.slice(0, 50), after };
 }
 
-// Files git ignores but the code needs (a version file generated at install time):
-// copied from the repo into the worktree, as the profile's copyIgnored lists them.
-function copyIgnored(profile, repo, wt) {
+// What the verifier needs from the repo. Found from the repo itself, and overridable
+// key by key in <repo>/.claude/slop-verify.json:
+//   python        interpreter path (default: the repo's .venv, if any)
+//   pythonpath    folder, relative to the repo, that goes on PYTHONPATH (default: src, if any, else .)
+//   copyIgnored   files git ignores but the code needs, relative to the repo
+//                 (default: the ignored .py files under pythonpath, such as a generated _version.py)
+//   submodules    initialize submodules in the copy (default: the repo has .gitmodules)
+//   rules         extra rules for the verifier, one sentence each
+//   sandboxReadonly  extra folders the sandboxed commands may read
+function repoSetup(repo) {
+  const cfgPath = path.join(repo, '.claude', 'slop-verify.json');
+  const cfg = fs.existsSync(cfgPath) ? JSON.parse(fs.readFileSync(cfgPath, 'utf8')) : {};
+  const venv = ['.venv/Scripts/python.exe', '.venv/bin/python'].map(p => path.join(repo, p)).find(p => fs.existsSync(p));
+  const python = cfg.python ? slash(path.resolve(repo, cfg.python)) : venv ? slash(venv) : null;
+  const pythonpath = cfg.pythonpath ?? (fs.existsSync(path.join(repo, 'src')) ? 'src' : '.');
+  const ignoredPy = () => git(repo, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '--', pythonpath])
+    .split('\n').map(s => s.trim()).filter(f => f.endsWith('.py'));
+  return {
+    python, pythonpath,
+    copyIgnored: cfg.copyIgnored ?? (python ? ignoredPy() : []),
+    submodules: cfg.submodules ?? fs.existsSync(path.join(repo, '.gitmodules')),
+    rules: cfg.rules ?? [],
+    sandboxReadonly: cfg.sandboxReadonly ?? [],
+    config: fs.existsSync(cfgPath) ? slash(cfgPath) : null,
+  };
+}
+
+function copyIgnored(files, repo, wt) {
   const copied = [];
-  for (const rel of profile.copyIgnored || []) {
+  for (const rel of files) {
     const src = path.join(repo, rel);
     const dst = path.join(wt, rel);
     if (!fs.existsSync(src) || fs.existsSync(dst)) continue;
@@ -116,22 +141,6 @@ function copyIgnored(profile, repo, wt) {
   }
   return copied;
 }
-
-// Python environment for the worktree: the repo's .venv, with PYTHONPATH pointing at the worktree.
-function setupPython(profile, repo, wt) {
-  const vars = { repo, worktree: wt };
-  const python = slash(fill(profile.python.reuse, vars));
-  const pythonpath = slash(fill(profile.python.pythonpath, vars));
-  if (!fs.existsSync(python)) throw new Error('python not found: ' + python);
-  return { python, pythonpath };
-}
-
-function loadProfile(nameOrPath) {
-  const p = fs.existsSync(nameOrPath) ? nameOrPath : path.join(ROOT, 'profiles', nameOrPath + '.json');
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
-}
-
-const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 
 function newRunId() {
   const d = new Date();
@@ -229,23 +238,25 @@ function findShell() {
 
 // MXC policy for sandbox-exec.mjs: write only to the worktree; read the tools the
 // verifier needs (Python, Git, the shell, the repository's .git for git log/diff).
-function sandboxSpec(profile, repo, wt, py) {
+function sandboxSpec(setup, repo, wt, py) {
   const ro = new Set();
   const add = p => { if (p) ro.add(slash(path.resolve(p)).replace(/\/$/, '')); };
-  const venvCfg = path.join(path.dirname(py.python), '..', 'pyvenv.cfg');
-  if (fs.existsSync(venvCfg)) {
-    add(path.dirname(venvCfg));
-    const home = (fs.readFileSync(venvCfg, 'utf8').match(/^home\s*=\s*(.+)$/m) || [])[1];
-    add(home && home.trim());
-  } else add(path.dirname(py.python));
+  if (py) {
+    const venvCfg = path.join(path.dirname(py.python), '..', 'pyvenv.cfg');
+    if (fs.existsSync(venvCfg)) {
+      add(path.dirname(venvCfg));
+      const home = (fs.readFileSync(venvCfg, 'utf8').match(/^home\s*=\s*(.+)$/m) || [])[1];
+      add(home && home.trim());
+    } else add(path.dirname(py.python));
+  }
   add(path.resolve(git(repo, ['--exec-path']), '..', '..', '..'));
   add(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
   const shell = findShell();
   add(path.dirname(shell));
-  for (const p of (profile.sandbox && profile.sandbox.readonly) || []) add(fill(p, { repo, worktree: wt }));
+  for (const p of setup.sandboxReadonly) add(path.resolve(repo, p));
   return {
     cwd: wt, shell, rw: [wt], ro: [...ro], deny: [],
-    env: { PYTHONPATH: py.pythonpath, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', SLOP_VERIFY_CHILD: '1' },
+    env: { ...(py ? { PYTHONPATH: py.pythonpath } : {}), PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', SLOP_VERIFY_CHILD: '1' },
     cmdDir: wt + '/slop-exp/_cmd',
   };
 }
@@ -266,6 +277,14 @@ function sandboxText(sandbox, wt) {
   ].join('\n');
 }
 
+function pythonText(py) {
+  if (!py) return '- Python 環境は見つからなかった（リポジトリに .venv がない）。Python が要る検証は、実行環境の理由で実行できないと書く。';
+  return [
+    '- Python: ' + py.python + '。PYTHONPATH に ' + py.pythonpath + ' を指定して実行する（`python -I` は PYTHONPATH を無視するので使わない）。',
+    "  例: `$env:PYTHONPATH = '" + py.pythonpath + "'; & '" + py.python + "' slop-exp/check_1.py`",
+  ].join('\n');
+}
+
 function printRun(run) {
   console.log(JSON.stringify({ status: run.status, out: run.out, worktree: run.worktree, commit: run.commit,
     sandbox: run.sandbox, summary: run.summary, checks: run.checks, error: run.error, keptWorktree: run.keptWorktree }, null, 2));
@@ -274,10 +293,11 @@ function printRun(run) {
 async function prepare(argv) {
   const a = parseArgs(argv);
   const repo = slash(git(path.resolve(a.repo), ['rev-parse', '--show-toplevel']));
-  const profile = loadProfile(a.profile);
+  const setup = repoSetup(repo);
   const id = a['run-id'] || newRunId();
-  const out = slash(path.resolve(a.out || path.join(profile.tmpRoot, 'slop-verify-runs', id)));
-  const wt = slash(path.join(profile.tmpRoot, 'slop-verify-' + id));
+  const workRoot = slash(path.resolve(a['work-root']));
+  const out = slash(path.resolve(a.out || path.join(workRoot, 'runs', id)));
+  const wt = slash(path.join(workRoot, 'worktrees', id));
   const run = { runId: id, startedAt: new Date().toISOString(), repo, worktree: wt, out, args: a, status: 'preparing', checks: {} };
   const saveRun = () => fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(run, null, 2) + '\n');
   fs.mkdirSync(path.join(out, 'raw'), { recursive: true });
@@ -298,12 +318,13 @@ async function prepare(argv) {
     saveRun();
 
     git(repo, ['worktree', 'add', '--detach', wt, run.commit]);
-    if (profile.submodules) git(wt, ['submodule', 'update', '--init']);
-    run.copiedIgnored = copyIgnored(profile, repo, wt);
-    run.python = setupPython(profile, repo, wt);
+    if (setup.submodules) git(wt, ['submodule', 'update', '--init']);
+    run.setup = setup;
+    run.copiedIgnored = copyIgnored(setup.copyIgnored, repo, wt);
+    run.python = setup.python ? { python: setup.python, pythonpath: slash(path.join(wt, setup.pythonpath)) } : null;
 
     run.sandbox = sandboxProbe();
-    const spec = sandboxSpec(profile, repo, wt, run.python);
+    const spec = sandboxSpec(setup, repo, wt, run.python);
     fs.writeFileSync(path.join(out, 'sandbox.json'), JSON.stringify(spec, null, 2) + '\n');
 
     run.policyPath = slash(a.policy ? path.resolve(a.policy) : path.join(ROOT, 'policy', 'REVIEW.md'));
@@ -312,8 +333,8 @@ async function prepare(argv) {
     const template = fs.readFileSync(path.join(ROOT, 'templates', 'wrapper.md'), 'utf8');
     run.wrapper = template.split('\n')[0].replace(/^#\s*/, '');
     const vals = {
-      WORKTREE: wt, OUTDIR: wt + '/slop-exp', COMMIT: run.commit, PYTHON: run.python.python, PYTHONPATH: run.python.pythonpath,
-      SANDBOX: sandboxText(run.sandbox, wt), PROFILE_RULES: (profile.rules || []).map(r => '- ' + r).join('\n'),
+      WORKTREE: wt, OUTDIR: wt + '/slop-exp', COMMIT: run.commit, PYTHON_ENV: pythonText(run.python),
+      SANDBOX: sandboxText(run.sandbox, wt), REPO_RULES: setup.rules.map(r => '- ' + r).join('\n'),
       NEXT_ID: String(Math.max(...reviewIds) + 1), POLICY: policy.trim(), SCOPE: a.scope,
       FINDINGS: JSON.stringify(findings, null, 2),
     };

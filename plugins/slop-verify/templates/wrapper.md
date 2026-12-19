@@ -24,7 +24,7 @@
 ## 実行の安全
 
 - 追跡されているファイル（src/ など）は変更しない。パッチや差し替えは、スクリプトの中（monkeypatch など）か {{OUTDIR}}/ の下のコピーで行う。
-{{PROFILE_RULES}}
+{{REPO_RULES}}
 - パッケージを追加で入れない（pip install、uv add、uv sync をしない）。足りないものがあれば、実行できない理由（実行環境）として書く。
 - 乱数を使う実験は seed を固定する。モンテカルロで比べるときは、試行回数とばらつき（標準誤差など）を書き、差がばらつきより大きいことを示す。
 
@@ -33,8 +33,7 @@
 {{SANDBOX}}
 - ファイルを読む・探すには、Read・Grep・Glob ツールも使える（作業場所の中だけを読む）。
 - 最初に `git rev-parse HEAD` が {{COMMIT}} であることを確かめる。
-- Python: {{PYTHON}}。PYTHONPATH に {{PYTHONPATH}} を指定して実行する（`python -I` は PYTHONPATH を無視するので使わない）。
-  例: `$env:PYTHONPATH = '{{PYTHONPATH}}'; & '{{PYTHON}}' slop-exp/check_1.py`
+{{PYTHON_ENV}}
 - 長い処理は、PowerShell ツールの timeout（ミリ秒、最大 540000）を指定する。バックグラウンド（run_in_background）では実行できない。
 - 検証用スクリプトと生成ファイルは {{OUTDIR}}/ に置く（{{OUTDIR}}/_cmd/ は、実行したコマンドの記録なので触らない）。
 

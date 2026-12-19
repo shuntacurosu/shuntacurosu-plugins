@@ -3,9 +3,9 @@
 export type SubRun = {
   runId: string
   out: string
+  workRoot: string
   cwd: string
   sessionId: string
-  profile: string
   policy?: string
   count: number
   phase: 'queued' | 'preparing' | 'spawned' | 'reported' | 'finishing' | 'finished' | 'delivered'

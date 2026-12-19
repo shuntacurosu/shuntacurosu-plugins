@@ -175,7 +175,7 @@ async function startRun($: any, run: SubRun) {
   await setPhase($, run.runId, 'preparing')
   const argv = [
     'node', $.plugin.root + '/scripts/verify-findings.mjs', 'prepare',
-    '--repo', run.cwd, '--findings', run.out + '/input.txt', '--profile', run.profile,
+    '--repo', run.cwd, '--findings', run.out + '/input.txt', '--work-root', run.workRoot,
     '--out', run.out, '--run-id', run.runId, '--scope', SCOPE,
     ...(run.policy ? ['--policy', run.policy] : []),
   ]
@@ -279,18 +279,25 @@ async function tick($: any) {
   }
 }
 
-async function queueRun($: any, answer: string, count: number): Promise<string | undefined> {
-  const profile = (await $.env.get('SLOP_VERIFY_PROFILE')) ?? 'pytest'
-  let tmpRoot = ''
-  try { tmpRoot = JSON.parse(await $.fs.read(`${$.plugin.root}/profiles/${profile}.json`)).tmpRoot ?? '' } catch { tmpRoot = '' }
-  if (tmpRoot === '') return undefined
+// Where copies and run records live: this plugin's data folder, kept across updates.
+async function workRoot($: any): Promise<string> {
+  try {
+    const dir = (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA
+    if (dir) return dir.replace(/\\/g, '/')
+  } catch { /* no data folder: fall back to the temp folder */ }
+  const tmp = (await $.env.get('TEMP')) ?? (await $.env.get('TMPDIR')) ?? '/tmp'
+  return tmp.replace(/\\/g, '/') + '/slop-verify'
+}
+
+async function queueRun($: any, answer: string, count: number): Promise<string> {
+  const root = await workRoot($)
   const now = await $.clock.now()
   const runId = newRunId(now)
-  const out = tmpRoot + '/slop-verify-runs/' + runId
+  const out = root + '/runs/' + runId
   await $.fs.write(out + '/input.txt', answer)
   const policy = await $.env.get('SLOP_VERIFY_POLICY')
   const run: SubRun = {
-    runId, out, cwd: await $.session.cwd(), sessionId: await $.session.id(), profile,
+    runId, out, workRoot: root, cwd: await $.session.cwd(), sessionId: await $.session.id(),
     ...(policy ? { policy } : {}), count, phase: 'queued', phaseAt: now, createdAt: now,
   }
   await updateRun($, runId, () => run)
@@ -343,7 +350,6 @@ export const register: Register = (on) => {
     const findings = parseFindings(answer)
     if (findings.length === 0) return { text: '指摘の JSON 配列が見つかりませんでした: ' + file }
     const out = await queueRun($, answer, findings.length)
-    if (!out) return { text: 'profile を読めませんでした（SLOP_VERIFY_PROFILE）' }
     subLeft += 1
     showStatus($)
     return { text: notice(findings, out) }
@@ -435,10 +441,6 @@ export const register: Register = (on) => {
     if (findings.length === 0) return r
 
     const out = await queueRun($, answer, findings.length)
-    if (!out) {
-      $.ui.toast('slop-verify: profile を読めなかったので、レビューの報告をそのまま渡します')
-      return r
-    }
     subLeft += 1
     showStatus($)
     return { text: notice(findings, out) }
