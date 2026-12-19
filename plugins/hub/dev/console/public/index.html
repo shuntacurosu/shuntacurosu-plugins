@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -53,10 +53,10 @@
 <aside>
   <h1>Sessions</h1>
   <ul id="sessions"></ul>
-  <footer id="foot">読み込み中…</footer>
+  <footer id="foot">Loading…</footer>
 </aside>
 <main>
-  <header><strong id="title">—</strong><span id="state">左の一覧からセッションを選んでください</span></header>
+  <header><strong id="title">—</strong><span id="state">Pick a session from the list on the left</span></header>
   <div id="terminal"></div>
 </main>
 
@@ -77,7 +77,7 @@ const fit = new FitAddon.FitAddon()
 term.loadAddon(fit)
 term.open(document.getElementById('terminal'))
 
-let current = null   // 選択中のコンテナ名
+let current = null   // name of the selected container
 let socket = null
 
 function send(message) {
@@ -91,14 +91,14 @@ function connect(container, host) {
   if (socket) { socket.onclose = null; socket.close() }
   current = container
   title.textContent = `${container}@${host}`
-  state.textContent = '接続中…'
+  state.textContent = 'Connecting…'
   term.reset()
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
   const ws = new WebSocket(`${scheme}://${location.host}/term?c=${encodeURIComponent(container)}`)
   socket = ws
   ws.onopen = () => { state.textContent = 'tmux: main'; fit.fit(); send({ type: 'resize', cols: term.cols, rows: term.rows }); term.focus() }
   ws.onmessage = event => term.write(event.data)
-  ws.onclose = () => { if (socket === ws) state.textContent = '切断されました (一覧から選び直すと再接続)' }
+  ws.onclose = () => { if (socket === ws) state.textContent = 'Disconnected (pick it from the list again to reconnect)' }
   try { localStorage.setItem('rc.current', container) } catch {}
   render(lastSessions)
 }
@@ -133,7 +133,7 @@ function render(sessions) {
     li.append(button)
     return li
   }))
-  foot.textContent = sessions.length ? `${sessions.length} セッション` : 'セッションがありません'
+  foot.textContent = sessions.length ? `${sessions.length} sessions` : 'No sessions'
 }
 
 async function refresh() {
@@ -148,7 +148,7 @@ async function refresh() {
       connect(pick.container, pick.host)
     }
   } catch {
-    foot.textContent = 'サーバに接続できません'
+    foot.textContent = 'Cannot reach the server'
   }
 }
 refresh()

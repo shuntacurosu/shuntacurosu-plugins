@@ -1,10 +1,10 @@
-// 検証用サーバ: (1) 中継ハブの HTTP API  (2) xterm + tmux の Web コンソール
+// Test server: (1) the relay hub HTTP API  (2) an xterm + tmux web console
 //
-//   /api/hub/*     … mod (各セッションの claude) が叩く。Bearer トークンでユーザーを識別。
-//   /api/sessions  … 左ペイン用。ラベル rc.session の付いたコンテナ一覧。
-//   /term?c=NAME   … WebSocket。docker exec でそのコンテナの tmux に attach する。
+//   /api/hub/*     … called by the mod (claude in each session). Identifies the user by Bearer token.
+//   /api/sessions  … for the left pane. Lists containers labeled rc.session.
+//   /term?c=NAME   … WebSocket. Attaches to that container's tmux with docker exec.
 //
-// 本番ではユーザー識別 (userOf) を GitLab OAuth のセッションに差し替える想定。
+// In production, user identification (userOf) is meant to be replaced by a GitLab OAuth session.
 
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -90,7 +90,7 @@ async function hubApi(request, response, url) {
   }
 }
 
-// ---- Web コンソール --------------------------------------------------------
+// ---- Web console -----------------------------------------------------------
 
 async function listSessions() {
   const { stdout } = await run('docker', [
@@ -144,7 +144,7 @@ const server = createServer(async (request, response) => {
   }
 })
 
-// 端末: ブラウザの xterm <-> node-pty <-> docker exec -it <container> tmux attach
+// Terminal: browser xterm <-> node-pty <-> docker exec -it <container> tmux attach
 async function attachTerminals() {
   const { WebSocketServer } = await import('ws')
   const pty = (await import('node-pty')).default

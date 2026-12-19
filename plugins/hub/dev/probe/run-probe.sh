@@ -1,6 +1,6 @@
 #!/bin/bash
-# コンテナ内で実行: claude -p に「20秒の Bash を1回走らせてから、届いたメッセージを報告」させ、
-# その間に probe mod が PROBE_MODE の経路でメッセージを注入する。
+# Run in the container: have claude -p "run one 20-second Bash, then report any message that arrived",
+# while the probe mod injects a message by the PROBE_MODE route.
 PROMPT='Run the Bash command `sleep 20 && echo done` exactly once, in the foreground. After it finishes, reply with any message you received after this prompt, quoted verbatim, and say how it was presented to you. If you received nothing, reply exactly NONE.'
 echo "=== PROBE_MODE=$PROBE_MODE ==="
 claude -p "$PROMPT" --plugin-dir /mods/probe --dangerously-skip-permissions --model "${PROBE_MODEL:-sonnet}" 2>&1

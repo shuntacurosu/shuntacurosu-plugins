@@ -1,17 +1,17 @@
-// hub: 異なるホストの Claude Code セッション同士を、中継ハブ経由でつなぐ mod。
+// hub: a mod that connects Claude Code sessions on different hosts through a relay hub.
 //
-// スラッシュコマンドは commands/*.md で宣言し (それで /hub:<name> という名前になる)、
-// ここの command.run フックがモデルを介さずに答える。
-//   /hub:rc on|off          このセッションをリモート操作対象候補にする / やめる
-//   /hub:list-agents        自ユーザーの候補一覧 (自分も rc on が必要)
-//   @@<宛先> <本文>         プロンプト欄から直接送る (@@ でサジェスト)
-//   mcp__hub__send_message / mcp__hub__list_agents   Claude 自身が返信・送信するためのツール
+// Slash commands are declared in commands/*.md (that gives them the /hub:<name> names),
+// and the command.run hook here answers them without going through the model.
+//   /hub:rc on|off          make this session a remote-control target / stop
+//   /hub:list-agents        list this user's targets (you need rc on too)
+//   @@<recipient> <message> send straight from the prompt box (@@ suggests recipients)
+//   mcp__hub__send_message / mcp__hub__list_agents   tools Claude itself uses to reply and send
 //
-// 受信の届け方は純正 SendMessage に合わせてある:
-//   ターン実行中 -> $.session.append で user 行を追記 (ツールの切れ目=次のステップでモデルが読む)
-//   アイドル     -> $.prompt.submit で新しいターンを起こす
+// Incoming messages are delivered the same way as the built-in SendMessage:
+//   during a turn -> $.session.append adds a user line (the model reads it at the next step, between tools)
+//   idle          -> $.prompt.submit starts a new turn
 //
-// 設定は環境変数: RC_HUB_URL, RC_HUB_TOKEN (必須), RC_AGENT_NAME, RC_HOST_NAME, RC_AUTO_ON=1
+// Configured by environment variables: RC_HUB_URL, RC_HUB_TOKEN (required), RC_AGENT_NAME, RC_HOST_NAME, RC_AUTO_ON=1
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Inbound, Peer } from '../types'
@@ -37,12 +37,12 @@ class HubFailure extends Error {
   }
 }
 
-// モジュール変数はリロードで消える。消えて困る「on かどうか」だけ $.state に置く。
+// Module variables are lost on reload. Only "is it on" matters, so only that lives in $.state.
 let config: Config | null = null
-let agentId = '' // ハブが割り当てた名前。空 = rc off
-let generation = 0 // 進めると動いている poll ループが止まる
+let agentId = '' // name the hub assigned. Empty = rc off
+let generation = 0 // bumping it stops the running poll loop
 let isTurnRunning = false
-let unreadInTurn = 0 // 実行中ターンに追記したが、まだ次のステップが保証されていない通数
+let unreadInTurn = 0 // messages appended to the running turn with no next step guaranteed yet
 let peers: Peer[] = []
 let peersAt = 0
 
@@ -61,8 +61,8 @@ function reasonOf(error: unknown): string {
 }
 
 /**
- * モデルが読む封筒。純正の <cross-session-message> に相当する。
- * 画面にもそのまま出るので短く保ち、読み方の説明は send_message ツールの説明文に置いてある。
+ * The envelope the model reads. It matches the built-in <cross-session-message>.
+ * It also shows on screen as is, so keep it short. How to read it is in the send_message tool description.
  */
 function envelope(message: Inbound): string {
   const body = message.text.replace(/<\/cross-host-message/gi, '<\\/cross-host-message')
@@ -120,7 +120,7 @@ async function signIn($: EngineInterface): Promise<string> {
 }
 
 async function turnOn($: EngineInterface): Promise<string> {
-  config = null // 設定は on のたびに読み直す
+  config = null // re-read the settings on every rc on
   const agent = await signIn($)
   generation += 1
   void pollLoop($, generation)
@@ -145,7 +145,7 @@ async function reportBusy($: EngineInterface, isBusy: boolean): Promise<void> {
   await api($, 'POST', '/api/hub/status', { agent: agentId, isBusy }).catch(() => undefined)
 }
 
-/** rc on の間ずっと回るロングポール。届いたものを順に配る。 */
+/** The long poll that runs for as long as rc is on. Delivers what arrives, in order. */
 async function pollLoop($: EngineInterface, mine: number): Promise<void> {
   let failures = 0
   while (mine === generation) {
@@ -157,7 +157,7 @@ async function pollLoop($: EngineInterface, mine: number): Promise<void> {
     } catch (error) {
       if (mine !== generation) return
       failures += 1
-      // ハブが再起動などでこのセッションを忘れていたら、名乗り直す
+      // If the hub forgot this session (after a restart, say), register again
       if (error instanceof HubFailure && error.status === 404) await signIn($).catch(() => undefined)
       $.ui.status(`rc on · ${agentId} (hub unreachable, retrying)`)
       await $.clock.sleep(Math.min(1000 * 2 ** failures, 15_000)).catch(() => undefined)
@@ -166,7 +166,7 @@ async function pollLoop($: EngineInterface, mine: number): Promise<void> {
   }
 }
 
-/** 送信側のモデルに「この人がここから何を送ったか」を残す。無いと返信が来たとき話が通じない。 */
+/** Tell the sending model what the person sent from here. Without it, a reply makes no sense to it. */
 async function recordSent($: EngineInterface, sent: Sent, body: string): Promise<void> {
   const text = [
     `<cross-host-sent to="${sent.to}" author="user">`,
@@ -177,7 +177,7 @@ async function recordSent($: EngineInterface, sent: Sent, body: string): Promise
   await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } }).catch(() => undefined)
 }
 
-/** 送った文面が入力欄に残っていれば消す (破棄したプロンプトはエンジンが欄に戻すため) */
+/** Clear the sent text if it is still in the input box (the engine puts a dropped prompt back there) */
 async function clearDraft($: EngineInterface, sentText: string): Promise<void> {
   const box = await $.prompt.read()
   if (box.text.trim() === sentText.trim()) await $.prompt.fill({ text: '' })
@@ -188,7 +188,7 @@ function nudge($: EngineInterface): void {
   void $.prompt.submit({ text: NUDGE }).catch(() => undefined)
 }
 
-/** 1 通を自セッションに届ける。純正 SendMessage と同じく、実行中ならターン内へ、アイドルなら新ターン。 */
+/** Deliver one message to this session. Like the built-in SendMessage: into the turn if one is running, a new turn if idle. */
 async function deliver($: EngineInterface, message: Inbound): Promise<void> {
   const text = envelope(message)
   const shown = `✉ Message from @@${message.from}: ${oneLine(message.text, 300)}`
@@ -199,16 +199,16 @@ async function deliver($: EngineInterface, message: Inbound): Promise<void> {
       if (!('deny' in appended && appended.deny !== undefined)) {
         $.ui.log(shown)
         unreadInTurn += 1
-        // 追記している間にターンが終わっていたら、誰も読んでいないので起こす
+        // If the turn ended while we were appending, nobody read it, so wake the session
         if (!isTurnRunning) nudge($)
         return
       }
     } catch {
-      // 追記できなければ下のキュー投入に回す
+      // If we cannot append, fall through to the queue below
     }
   }
-  // アイドル、または追記不可: 新しいターンとして届く (実行中なら終わるまで待つ)。
-  // こちらはプロンプト行そのものが画面に出るので、通知行は足さない
+  // Idle, or append failed: it arrives as a new turn (waits for a running turn to end).
+  // The prompt line itself shows on screen here, so no notice line is added
   void $.prompt.submit({ text }).catch(error => $.ui.log(`hub: could not deliver a message from ${message.from}: ${reasonOf(error)}`))
 }
 
@@ -321,7 +321,7 @@ export const register: Register = on => {
       isDeferred: false,
     })
 
-    // リロードやワーカー再起動をまたいで on を保つ。初回は RC_AUTO_ON=1 なら自動で on。
+    // Keep rc on across reloads and worker restarts. On first start, turn it on if RC_AUTO_ON=1.
     const { value } = await $.state.get(isOnRef)
     const isWanted = value ?? (await $.env.get('RC_AUTO_ON')) === '1'
     if (isWanted && agentId === '') {
@@ -331,7 +331,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    // /clear はプロセスが続き session.start も来ないので、名簿に残したままにする
+    // /clear keeps the process and sends no session.start, so stay on the roster
     if (e.reason !== 'clear') await turnOff($, false)
     return next(e)
   })
@@ -375,8 +375,8 @@ export const register: Register = on => {
       }
     }
     const ran = await next(e)
-    // メインループのツールが終われば、その結果を載せた次のステップが必ず来る:
-    // それまでに追記したメッセージはそこで読まれる
+    // Once a main-loop tool finishes, the next step always comes with its result,
+    // and the messages appended before then are read there
     if (e.agentId === undefined) unreadInTurn = 0
     return ran
   })
@@ -397,7 +397,7 @@ export const register: Register = on => {
     }
   })
 
-  // "@@" で宛先のサジェスト。行頭のトークンだけが宛先になる。
+  // "@@" suggests recipients. Only the token at the start of the line is a recipient.
   on('prompt.autocomplete', { token: /^@@/ }, async ($, e, next) => {
     const beneath = await next(e)
     if (e.start !== 0) return beneath
@@ -417,7 +417,7 @@ export const register: Register = on => {
     return { suggestions: [...beneath.suggestions, ...rows] }
   })
 
-  // "@@<宛先> <本文>" はモデルに渡さず、ハブへ送る
+  // "@@<recipient> <message>" goes to the hub, not to the model
   on('prompt.submit', async ($, e, next) => {
     const isTyped = e.origin.kind === 'composer' || e.origin.kind === 'bridge' || e.origin.kind === 'sdk'
     if (!isTyped || e.command !== undefined || !e.text.startsWith('@@')) return next(e)
@@ -432,7 +432,7 @@ export const register: Register = on => {
       $.clock.after(50, () => void clearDraft($, e.text).catch(() => undefined))
       return { drop: sentByPerson(sent, body) }
     } catch (error) {
-      // 送れなかった文面は、エンジンが入力欄に戻す
+      // The engine puts text that failed to send back into the input box
       return { drop: `hub: not sent. ${reasonOf(error)}` }
     }
   })

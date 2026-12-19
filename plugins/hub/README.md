@@ -1,100 +1,100 @@
 # hub
 
-別のホストで動いている自分の Claude Code セッションへ、メッセージを送れるようにするプラグインです。
+A plugin that lets you send messages to your own Claude Code sessions running on other hosts.
 
-Claude Code 標準の SendMessage は同じマシンのセッションにしか届きません。hub は中継サーバを 1 つ挟むことで、ホストをまたいで同じことをできるようにします。各セッションは中継サーバへ外向きに HTTP でつなぐだけなので、ホスト同士が直接つながっている必要はありません。
+Claude Code's built-in SendMessage only reaches sessions on the same machine. hub puts one relay server in between, so the same works across hosts. Each session only makes outbound HTTP connections to the relay server, so the hosts do not need to reach each other directly.
 
-## インストール
+## Install
 
-Claude Code のプロンプトで:
+In the Claude Code prompt:
 
 ```
 /plugin install hub --marketplace shuntacurosu/shuntacurosu-plugins
 ```
 
-メッセージをやりとりしたいすべてのホストで入れてください。
+Install it on every host that should exchange messages.
 
-## 用意するもの
+## What you need
 
-1. **中継サーバ**: すべてのホストから HTTP で届く場所に 1 つ。このプラグインの `server/` に見本が入っています。
-2. **各セッションの環境変数**: 中継サーバの場所と、自分を示すトークン。
+1. **A relay server**: one, somewhere every host can reach over HTTP. A sample is in this plugin's `server/`.
+2. **Environment variables for each session**: where the relay server is, and a token that identifies you.
 
-## 中継サーバを動かす
+## Run the relay server
 
-Node.js 20 以上があれば、追加のインストールなしで動きます。
+It runs on Node.js 20 or later with nothing else to install.
 
 ```bash
 cd server
-RC_TOKENS="好きな文字列:alice" PORT=8080 node index.js
+RC_TOKENS="any-string:alice" PORT=8080 node index.js
 ```
 
-`RC_TOKENS` は `トークン:ユーザー名` をカンマ区切りで並べたものです。同じユーザー名のセッション同士だけがつながり、別のユーザーのセッションは一覧にも出ません。
+`RC_TOKENS` is a comma-separated list of `token:username`. Only sessions with the same username connect to each other. Sessions of other users do not even show up in the list.
 
 ```bash
 RC_TOKENS="tokenA:alice,tokenB:bob" node index.js
 ```
 
-これは見本です。そのまま外に出す場合は次の点に注意してください。
+This is a sample. If you expose it as is, note the following.
 
-- 通信は平文の HTTP です。トークンが流れるので、TLS を終端するプロキシの後ろに置いてください。
-- 名簿と未読メッセージはメモリ上にしかありません。サーバを再起動すると未読は消えます (各セッションは自動でつなぎ直します)。
+- It speaks plain HTTP. Tokens travel over it, so put it behind a proxy that terminates TLS.
+- The roster and unread messages live only in memory. Restarting the server drops unread messages (sessions reconnect on their own).
 
-## セッションを起動する
+## Start a session
 
 ```bash
-export RC_HUB_URL=http://中継サーバ:8080
+export RC_HUB_URL=http://relay-server:8080
 export RC_HUB_TOKEN=tokenA
 claude
 ```
 
-| 環境変数 | 意味 |
+| Environment variable | Meaning |
 |---|---|
-| `RC_HUB_URL` | 中継サーバの URL (必須) |
-| `RC_HUB_TOKEN` | 中継サーバに登録したトークン (必須) |
-| `RC_AGENT_NAME` | このセッションの名前。省略すると作業フォルダの名前 |
-| `RC_HOST_NAME` | ホストの名前。省略すると `hostname` の結果 |
-| `RC_AUTO_ON` | `1` にすると、起動時に自動で `rc on` |
+| `RC_HUB_URL` | URL of the relay server (required) |
+| `RC_HUB_TOKEN` | Token registered on the relay server (required) |
+| `RC_AGENT_NAME` | Name of this session. Defaults to the name of the working folder |
+| `RC_HOST_NAME` | Name of the host. Defaults to the output of `hostname` |
+| `RC_AUTO_ON` | Set to `1` to turn `rc on` automatically at startup |
 
-セッションは `名前@ホスト` (例: `alpha@host-a`) で呼ばれます。同じ名前のセッションがすでに居るときは `alpha-2@host-a` のように番号が付きます。
+A session is addressed as `name@host` (for example `alpha@host-a`). If a session with the same name already exists, a number is added, as in `alpha-2@host-a`.
 
-## 使い方
+## Usage
 
-| 操作 | 内容 |
+| Action | What it does |
 |---|---|
-| `/hub:rc on` | このセッションを、他のセッションからメッセージを受け取れる状態にする |
-| `/hub:rc off` | やめる |
-| `/hub:rc` | 今の状態を表示 |
-| `/hub:list-agents` | つながっている自分のセッションの一覧 |
-| `@@` | 送り先の候補が出る。Tab で確定 |
-| `@@alpha@host-a 本文` | 送信 |
+| `/hub:rc on` | Lets this session receive messages from other sessions |
+| `/hub:rc off` | Stops that |
+| `/hub:rc` | Shows the current state |
+| `/hub:list-agents` | Lists your connected sessions |
+| `@@` | Suggests recipients. Press Tab to pick one |
+| `@@alpha@host-a message` | Sends |
 
-- 送る側も受ける側も `/hub:rc on` が必要です。
-- 送り先は、他と紛れなければ `@@alpha` のように短く書けます。
-- `@@` は、そのセッションの Claude が作業中でもすぐ送られます。
-- `/hub:rc` と `/hub:list-agents` は、Claude が作業中に打つと作業が終わってから実行されます。
+- Both the sender and the receiver need `/hub:rc on`.
+- You can shorten the recipient to `@@alpha` when it is unambiguous.
+- `@@` sends right away, even while Claude in that session is working.
+- If you type `/hub:rc` or `/hub:list-agents` while Claude is working, they run after the work finishes.
 
-### 届いたとき
+### When a message arrives
 
-| 受け取る側の状態 | どうなるか |
+| Receiver's state | What happens |
 |---|---|
-| Claude が作業中 | 画面に `✉ Message from @@送り主: ...` と出て、今のツールが終わり次第、同じ作業の中で読まれる |
-| 待機中 | そのメッセージで新しいやりとりが始まる |
+| Claude is working | `✉ Message from @@sender: ...` appears on screen, and Claude reads it within the same work as soon as the current tool finishes |
+| Idle | The message starts a new exchange |
 
-実行中のコマンドを途中で止めることはありません。これは標準の SendMessage と同じ動きです。
+A running command is never interrupted. This matches the built-in SendMessage.
 
-受け取った Claude は、必要なら自分で送り主へ返信します。返信は送り主のセッションに同じ形で届きます。
+The Claude that receives a message replies to the sender on its own when needed. The reply reaches the sender's session the same way.
 
-## うまくいかないとき
+## Troubleshooting
 
-| 症状 | 確認すること |
+| Symptom | What to check |
 |---|---|
-| `RC_HUB_URL and RC_HUB_TOKEN are not set` | 環境変数を設定してから `claude` を起動し直す |
-| `unknown or missing hub token` | トークンが中継サーバの `RC_TOKENS` に入っているか |
-| 一覧に相手が出ない | 相手も `/hub:rc on` しているか。相手と同じユーザーのトークンか |
-| 入力欄の下に `hub unreachable, retrying` | 中継サーバに届いていない。復旧すれば自動でつなぎ直す |
-| `@@` を打っても送られず文面が残る | 理由がその上の行に出ている (rc が off、宛先が居ない、など) |
+| `RC_HUB_URL and RC_HUB_TOKEN are not set` | Set the environment variables, then restart `claude` |
+| `unknown or missing hub token` | Whether the token is in the relay server's `RC_TOKENS` |
+| The other session is not in the list | Whether it also ran `/hub:rc on`, and whether its token belongs to the same user |
+| `hub unreachable, retrying` below the input box | The relay server cannot be reached. The session reconnects on its own once it is back |
+| `@@` does not send and the text stays in the input box | The reason is on the line above it (rc is off, the recipient does not exist, and so on) |
 
-## 知っておくこと
+## Good to know
 
-- 届いたメッセージは、受け取った Claude がそのセッションの権限で実行します。中継サーバにつなげるのは、信頼できる自分のセッションだけにしてください。
-- Claude Code 2.1.322 で動作を確認しています。プラグインが使っている仕組みは early access で、今後の更新で変わる可能性があります。
+- Claude runs a received message with the permissions of the receiving session. Connect only your own trusted sessions to the relay server.
+- Tested with Claude Code 2.1.322. The mechanisms this plugin uses are in early access and may change in future updates.
