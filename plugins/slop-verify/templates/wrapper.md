@@ -34,7 +34,6 @@
 - ファイルを読む・探すには、Read・Grep・Glob ツールも使える（作業場所の中だけを読む）。
 - 最初に `git rev-parse HEAD` が {{COMMIT}} であることを確かめる。
 {{PYTHON_ENV}}
-- 長い処理は、PowerShell ツールの timeout（ミリ秒、最大 540000）を指定する。バックグラウンド（run_in_background）では実行できない。
 - 検証用スクリプトと生成ファイルは {{OUTDIR}}/ に置く（{{OUTDIR}}/_cmd/ は、実行したコマンドの記録なので触らない）。
 
 ## 判定の書き方

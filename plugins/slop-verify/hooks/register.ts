@@ -57,7 +57,7 @@ const GUIDE_BASH = [
   '例: ls → Get-ChildItem、cat f → Get-Content f、grep -n x f → Select-String -Pattern x -Path f、',
   'head -n 20 f → Get-Content f -TotalCount 20、python x.py → & \'<外枠に書かれた Python>\' x.py',
 ].join('')
-const GUIDE_BG = 'この検証では、PowerShell をバックグラウンド（run_in_background）で実行できません。前景で、必要なら timeout（ミリ秒、最大 540000）を指定して実行してください。'
+const GUIDE_BG = 'この検証では、コマンドをバックグラウンド（run_in_background）で実行できません。前景で、必要なら timeout（ミリ秒、最大 540000）を指定して実行してください。'
 const guideOutside = (wt: string) => 'この検証では、作業場所（' + wt + '）の外のファイルは読み書きできません。作業場所の中のパスを指定してください。'
 const PATH_KEYS: Record<string, string> = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Grep: 'path', Glob: 'path' }
 const GUIDE_GITBASH = 'Git Bash（bash.exe・sh.exe）や WSL は、このサンドボックスの中では起動できません。同じことを PowerShell のコマンドで書いてください。'
@@ -347,14 +347,12 @@ export const register: Register = (on) => {
     if (key && run.worktree && typeof input[key] === 'string' && !isInside(run.worktree, input[key])) {
       return { deny: guideOutside(run.worktree) }
     }
-    if (e.tool === 'PowerShell') {
-      if (input.run_in_background) return { deny: GUIDE_BG }
-      if (typeof input.command === 'string' && looksLikeBash(input.command)) return { deny: GUIDE_GITBASH }
-    }
+    if ((e.tool === 'PowerShell' || e.tool === 'Bash') && input.run_in_background) return { deny: GUIDE_BG }
+    if (e.tool === 'PowerShell' && typeof input.command === 'string' && looksLikeBash(input.command)) return { deny: GUIDE_GITBASH }
     return next(e)
   })
 
-  on('tool.run', { tool: 'PowerShell' }, async ($, e, next) => {
+  on('tool.run', { tool: /^(PowerShell|Bash)$/ }, async ($, e, next) => {
     if (e.agentId === undefined) return next(e)
     const run = await runOfAgent($, e.agentId)
     if (!run || !run.sandbox) return next(e)

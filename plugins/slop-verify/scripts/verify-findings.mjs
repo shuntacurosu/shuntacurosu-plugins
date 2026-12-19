@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '..');
 const slash = p => p.replace(/\\/g, '/');
+const WIN = process.platform === 'win32';
 
 function parseArgs(argv) {
   const a = {};
@@ -199,7 +200,7 @@ function ensureSdk(workRoot) {
   fs.mkdirSync(tmp, { recursive: true });
   const t0 = Date.now();
   const r = spawnSync('npm', ['install', '--prefix', tmp, '--no-audit', '--no-fund', '--no-save', MXC_SDK],
-    { windowsHide: true, encoding: 'utf8', shell: process.platform === 'win32' });
+    { windowsHide: true, encoding: 'utf8', shell: WIN });
   const install = { ms: Date.now() - t0, exit: r.status };
   if (r.status !== 0) {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -215,7 +216,7 @@ function ensureSdk(workRoot) {
 }
 
 function sandboxProbe(workRoot) {
-  if (process.platform !== 'win32') return { available: false, reason: 'the MXC sandbox runs on Windows only in this version' };
+  if (!WIN && process.platform !== 'linux') return { available: false, reason: 'the MXC sandbox runs on Windows and Linux only in this version' };
   const s = ensureSdk(workRoot);
   if (s.error) return { available: false, reason: s.error, install: s.install };
   const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--probe', '--sdk-dir', s.sdkDir],
@@ -226,29 +227,30 @@ function sandboxProbe(workRoot) {
 }
 
 function findShell() {
-  for (const name of ['pwsh', 'powershell']) {
-    const r = spawnSync('where', [name], { windowsHide: true, encoding: 'utf8' });
+  const [finder, names] = WIN ? ['where', ['pwsh', 'powershell']] : ['which', ['bash']];
+  for (const name of names) {
+    const r = spawnSync(finder, [name], { windowsHide: true, encoding: 'utf8' });
     const hit = r.status === 0 && r.stdout.split(/\r?\n/).find(Boolean);
     if (hit) return slash(hit.trim());
   }
-  throw new Error('neither pwsh nor powershell was found on PATH');
+  throw new Error(names.join(' or ') + ' was not found on PATH');
 }
 
 function sandboxSpec(setup, repo, wt, py) {
   const ro = new Set();
   const add = p => { if (p) ro.add(slash(path.resolve(p)).replace(/\/$/, '')); };
   if (py) {
-    const venvCfg = path.join(path.dirname(py.python), '..', 'pyvenv.cfg');
-    if (fs.existsSync(venvCfg)) {
-      add(path.dirname(venvCfg));
-      const home = (fs.readFileSync(venvCfg, 'utf8').match(/^home\s*=\s*(.+)$/m) || [])[1];
-      add(home && home.trim());
-    } else add(path.dirname(py.python));
+    const r = spawnSync(py.python, ['-c', 'import sys; print(sys.prefix); print(sys.base_prefix)'], { windowsHide: true, encoding: 'utf8' });
+    const prefixes = r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
+    if (prefixes.length) prefixes.forEach(add);
+    else add(path.dirname(py.python));
   }
-  add(path.resolve(git(repo, ['--exec-path']), '..', '..', '..'));
   add(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
   const shell = findShell();
-  add(path.dirname(shell));
+  if (WIN) {
+    add(path.resolve(git(repo, ['--exec-path']), '..', '..', '..'));
+    add(path.dirname(shell));
+  }
   for (const p of setup.sandboxReadonly) add(path.resolve(repo, p));
   return {
     cwd: wt, shell, rw: [wt], ro: [...ro], deny: [],
@@ -258,26 +260,37 @@ function sandboxSpec(setup, repo, wt, py) {
 }
 
 function sandboxText(sandbox, wt) {
-  if (sandbox.available) {
+  const tool = WIN ? 'PowerShell ツールで実行する（Bash ツールは使えない）' : 'Bash ツールで実行する';
+  const long = '  - 長い処理は、ツールの timeout（ミリ秒、最大 540000）を指定する。バックグラウンド（run_in_background）では実行できない。';
+  if (!sandbox.available) {
     return [
-      '- コマンドは PowerShell ツールで実行する（Bash ツールは使えない）。コマンドは Microsoft MXC のサンドボックスの中で実行される。',
-      '  - 毎回 ' + wt + ' を作業フォルダとして始まる。Set-Location（cd）は次の呼び出しに残らない。',
-      '  - 書けるのは ' + wt + ' の中だけ。ネットワークは使えない。作業場所の外は、許された道具（Python 環境・Git・PowerShell）を除いて読めない。',
-      '  - Git Bash（bash.exe・sh.exe）は起動できない。git は読み取り（log・show・diff・status・grep）だけ使える。',
-      '  - PYTHONPATH などの環境変数は、あらかじめ設定してある。',
+      '- コマンドは ' + tool + '。この機械ではサンドボックスが使えない（' + (sandbox.reason || '理由不明') + '）。',
+      '  - 作業場所の外に書き込まない。書き込むと、検証の点検を通らない。',
+      long,
     ].join('\n');
   }
   return [
-    '- コマンドは PowerShell ツールで実行する（Bash ツールは使えない）。この機械ではサンドボックスが使えない（' + (sandbox.reason || '理由不明') + '）。',
-    '  - 作業場所の外に書き込まない。書き込むと、検証の点検を通らない。',
+    '- コマンドは ' + tool + '。コマンドは Microsoft MXC のサンドボックスの中で実行される。',
+    '  - 毎回 ' + wt + ' を作業フォルダとして始まる。' + (WIN ? 'Set-Location（cd）' : 'cd ') + 'は次の呼び出しに残らない。',
+    '  - 書けるのは ' + wt + ' の中だけ。ネットワークは使えない。作業場所の外は、許された道具（Python 環境・Git・' + (WIN ? 'PowerShell' : 'システムのコマンド') + '）を除いて読めない。',
+    ...(WIN ? [
+      '  - Git Bash（bash.exe・sh.exe）は起動できない。git は読み取り（log・show・diff・status・grep）だけ使える。',
+    ] : [
+      '  - 作業場所の外（/tmp を含む）への書き込みは、成功したように見えても、コマンドが終わると消える。残すものは ' + wt + '/slop-exp に書く。',
+      '  - git は読み取り（log・show・diff・status・grep）だけ使える。git restore・checkout・stash は使えない。ファイルを戻すには `git show HEAD:<file> > <file>` を使う。',
+    ]),
+    '  - PYTHONPATH などの環境変数は、あらかじめ設定してある。',
+    long,
   ].join('\n');
 }
 
 function pythonText(py) {
   if (!py) return '- Python 環境は見つからなかった（リポジトリに .venv がない）。Python が要る検証は、実行環境の理由で実行できないと書く。';
+  const example = WIN ? "$env:PYTHONPATH = '" + py.pythonpath + "'; & '" + py.python + "' slop-exp/check_1.py"
+    : "PYTHONPATH='" + py.pythonpath + "' '" + py.python + "' slop-exp/check_1.py";
   return [
     '- Python: ' + py.python + '。PYTHONPATH に ' + py.pythonpath + ' を指定して実行する（`python -I` は PYTHONPATH を無視するので使わない）。',
-    "  例: `$env:PYTHONPATH = '" + py.pythonpath + "'; & '" + py.python + "' slop-exp/check_1.py`",
+    '  例: `' + example + '`',
   ].join('\n');
 }
 
