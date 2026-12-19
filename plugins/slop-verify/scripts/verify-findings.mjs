@@ -205,7 +205,12 @@ function ensureSdk(workRoot) {
     fs.rmSync(tmp, { recursive: true, force: true });
     return { sdkDir, install, error: 'npm install ' + MXC_SDK + ' failed: ' + ((r.stderr || '') + (r.stdout || '')).trim().slice(-500) };
   }
-  try { fs.renameSync(tmp, sdkDir); } catch { fs.rmSync(tmp, { recursive: true, force: true }); }
+  try {
+    fs.renameSync(tmp, sdkDir);
+  } catch (e) {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    if (!fs.existsSync(marker)) return { sdkDir, install, error: 'could not move the SDK into ' + sdkDir + ': ' + String(e && e.message || e) };
+  }
   return { sdkDir, install };
 }
 
@@ -458,8 +463,16 @@ async function finish(argv) {
   }
 }
 
+const USAGE = [
+  'usage:',
+  '  verify-findings.mjs prepare --repo <path> --findings <file|-> --scope <text> --work-root <dir>',
+  '      [--out <dir>] [--policy <path>] [--run-id <id>]',
+  '  verify-findings.mjs finish --out <dir> [--agent-status completed|failed|stopped]',
+  '      [--cost-usd <usd>] [--reason <text>] [--keep]',
+].join('\n');
+
 const sub = process.argv[2];
 const entry = sub === 'prepare' ? () => prepare(process.argv.slice(3))
   : sub === 'finish' ? () => finish(process.argv.slice(3))
-  : () => { throw new Error('usage: verify-findings.mjs prepare|finish ... (see the header of this file)'); };
+  : () => { throw new Error(USAGE); };
 entry().catch(e => { console.error(e); process.exit(1); });

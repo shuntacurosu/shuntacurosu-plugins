@@ -7,7 +7,7 @@ const MAX_INLINE = 30000;
 const STATUS_DLL_INIT_FAILED = [-1073741502, 3221225794];
 const BOM = '\u{feff}';
 
-const PASS_ENV = ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
+const ENV_ALLOWLIST = ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP',
   'USERPROFILE', 'USERNAME', 'USERDOMAIN', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA',
   'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'COMMONPROGRAMFILES',
   'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432', 'PUBLIC', 'ALLUSERSPROFILE', 'NUMBER_OF_PROCESSORS',
@@ -15,7 +15,7 @@ const PASS_ENV = ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COM
   'COMPUTERNAME', 'PSMODULEPATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ'];
 
 function sandboxEnv(spec) {
-  const pass = new Set([...PASS_ENV, ...(spec.passEnv || []).map(k => k.toUpperCase())]);
+  const pass = new Set(ENV_ALLOWLIST);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => pass.has(k.toUpperCase())));
   return { ...env, NO_COLOR: '1', ...(spec.env || {}) };
 }
