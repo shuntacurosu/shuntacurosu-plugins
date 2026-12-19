@@ -3,8 +3,7 @@
 // (hooks/register.ts) runs for each /code-review.
 //
 //   node verify-findings.mjs prepare --repo <path> --findings <file|-> --scope <text>
-//        [--rev <commit>] [--snapshot] [--profile <name|path>] [--out <dir>]
-//        [--venv auto|reuse|sync] [--policy <path>] [--run-id <id>]
+//        [--profile <name|path>] [--out <dir>] [--policy <path>] [--run-id <id>]
 //     -> <out>/run.json status "prepared": a throwaway worktree, prompt.md,
 //        sandbox.json (MXC policy for sandbox-exec.mjs) and the original
 //        checkout's state before the run
@@ -26,8 +25,8 @@ const ROOT = path.resolve(path.dirname(SELF), '..');
 const slash = p => p.replace(/\\/g, '/');
 
 function parseArgs(argv) {
-  const a = { rev: 'HEAD', profile: 'sionna', venv: 'auto' };
-  const flags = new Set(['snapshot']);
+  const a = { profile: 'pytest' };
+  const flags = new Set();
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (!k.startsWith('--')) throw new Error('unexpected argument: ' + k);
@@ -38,8 +37,6 @@ function parseArgs(argv) {
     a[name] = v;
   }
   for (const req of ['repo', 'findings', 'scope']) if (!a[req]) throw new Error('--' + req + ' is required');
-  if (!['auto', 'reuse', 'sync'].includes(a.venv)) throw new Error('--venv must be auto, reuse or sync');
-  if (a.snapshot && a.rev !== 'HEAD') throw new Error('--snapshot works on the working tree, so it cannot be combined with --rev');
   return a;
 }
 
@@ -120,32 +117,13 @@ function copyIgnored(profile, repo, wt) {
   return copied;
 }
 
-// Python environment for the worktree: reuse the repo's .venv or uv sync in the worktree.
-function setupPython(a, profile, repo, wt, commit, out) {
-  const lock = profile.python.lockFiles || [];
-  const lockDiff = lock.length ? git(repo, ['diff', '--stat', commit, '--', ...lock]) : '';
-  let venv = a.venv;
-  if (venv === 'auto') {
-    if (lockDiff) throw new Error('the lock files differ between the code under test and ' + repo
-      + ' (whose .venv would be reused):\n' + lockDiff + '\nrerun with --venv reuse or --venv sync');
-    venv = 'reuse';
-  }
-  if (venv === 'sync') {
-    const r = spawnSync('uv', ['sync'], { cwd: wt, windowsHide: true, encoding: 'utf8', maxBuffer: 1 << 28 });
-    fs.writeFileSync(path.join(out, 'raw', 'uv-sync.txt'), (r.stdout || '') + (r.stderr || ''));
-    if (r.status !== 0) throw new Error('uv sync failed; see raw/uv-sync.txt');
-  }
+// Python environment for the worktree: the repo's .venv, with PYTHONPATH pointing at the worktree.
+function setupPython(profile, repo, wt) {
   const vars = { repo, worktree: wt };
-  let python = slash(fill(profile.python[venv], vars));
+  const python = slash(fill(profile.python.reuse, vars));
   const pythonpath = slash(fill(profile.python.pythonpath, vars));
-  const py = { venv, python, pythonpath, lockDiff };
-  if (!fs.existsSync(python) && venv === 'reuse' && profile.python.fallback) {
-    python = slash(profile.python.fallback);
-    Object.assign(py, { python, fallback: true,
-      warning: 'no .venv in ' + repo + '; used the fallback interpreter, whose packages were not checked against this lock file' });
-  }
   if (!fs.existsSync(python)) throw new Error('python not found: ' + python);
-  return py;
+  return { python, pythonpath };
 }
 
 function loadProfile(nameOrPath) {
@@ -234,7 +212,7 @@ function composeDelivery(run, findings, verdicts) {
 }
 
 function sandboxProbe() {
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'sandbox-exec.mjs'), '--probe'],
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--probe'],
     { windowsHide: true, encoding: 'utf8' });
   const line = (r.stdout || '').trim().split('\n').filter(l => l.startsWith('{')).pop();
   try { return JSON.parse(line); } catch { return { available: false, reason: 'probe failed: ' + (r.stderr || r.stdout || r.status) }; }
@@ -314,16 +292,15 @@ async function prepare(argv) {
     const reviewIds = findings.map(f => f.id);
     fs.writeFileSync(path.join(out, 'findings.json'), JSON.stringify(findings, null, 2) + '\n');
 
-    run.baseCommit = git(repo, ['rev-parse', a.rev + '^{commit}']);
-    run.commit = a.snapshot ? snapshotCommit(repo) : run.baseCommit;
-    run.snapshot = !!a.snapshot;
+    run.baseCommit = git(repo, ['rev-parse', 'HEAD^{commit}']);
+    run.commit = snapshotCommit(repo);
     run.original = { before: originalState(repo) };
     saveRun();
 
     git(repo, ['worktree', 'add', '--detach', wt, run.commit]);
     if (profile.submodules) git(wt, ['submodule', 'update', '--init']);
     run.copiedIgnored = copyIgnored(profile, repo, wt);
-    run.python = setupPython(a, profile, repo, wt, run.commit, out);
+    run.python = setupPython(profile, repo, wt);
 
     run.sandbox = sandboxProbe();
     const spec = sandboxSpec(profile, repo, wt, run.python);

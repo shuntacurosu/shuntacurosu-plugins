@@ -174,7 +174,7 @@ async function writeFallback($: any, run: SubRun, why: string) {
 async function startRun($: any, run: SubRun) {
   await setPhase($, run.runId, 'preparing')
   const argv = [
-    'node', $.plugin.root + '/bin/verify-findings.mjs', 'prepare', '--snapshot',
+    'node', $.plugin.root + '/scripts/verify-findings.mjs', 'prepare',
     '--repo', run.cwd, '--findings', run.out + '/input.txt', '--profile', run.profile,
     '--out', run.out, '--run-id', run.runId, '--scope', SCOPE,
     ...(run.policy ? ['--policy', run.policy] : []),
@@ -201,7 +201,7 @@ async function startRun($: any, run: SubRun) {
   try {
     spawned = await $.agent.spawn({ subagentType: verifierType, prompt, cwd: prepared.worktree, description: 'slop-verify: 指摘 ' + run.count + ' 件の検証' })
   } catch (err) {
-    await $.process.run(['node', $.plugin.root + '/bin/verify-findings.mjs', 'finish', '--out', run.out,
+    await $.process.run(['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out,
       '--agent-status', 'failed', '--reason', '検証役を起動できなかった: ' + String(err)], { timeoutMs: 5 * 60_000 }).catch(() => undefined)
     await setPhase($, run.runId, 'finished')
     return
@@ -216,7 +216,7 @@ async function startRun($: any, run: SubRun) {
 async function finishRun($: any, run: SubRun, status: 'completed' | 'failed' | 'stopped', reason?: string) {
   await setPhase($, run.runId, 'finishing')
   const cost = typeof run.costBefore === 'number' && typeof run.costAfter === 'number' ? run.costAfter - run.costBefore : undefined
-  const argv = ['node', $.plugin.root + '/bin/verify-findings.mjs', 'finish', '--out', run.out, '--agent-status', status,
+  const argv = ['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out, '--agent-status', status,
     ...(cost !== undefined ? ['--cost-usd', cost.toFixed(4)] : []), ...(reason ? ['--reason', reason] : [])]
   try {
     const r = await $.process.run(argv, { cwd: run.cwd, timeoutMs: 5 * 60_000 })
@@ -280,7 +280,7 @@ async function tick($: any) {
 }
 
 async function queueRun($: any, answer: string, count: number): Promise<string | undefined> {
-  const profile = (await $.env.get('SLOP_VERIFY_PROFILE')) ?? 'sionna'
+  const profile = (await $.env.get('SLOP_VERIFY_PROFILE')) ?? 'pytest'
   let tmpRoot = ''
   try { tmpRoot = JSON.parse(await $.fs.read(`${$.plugin.root}/profiles/${profile}.json`)).tmpRoot ?? '' } catch { tmpRoot = '' }
   if (tmpRoot === '') return undefined
@@ -382,7 +382,7 @@ export const register: Register = (on) => {
     if (!run || !run.sandbox) return next(e)
     const input = e as any
     const timeoutMs = Math.min(Math.max(Number(input.timeout) || 120_000, 1000), 540_000)
-    const r = await $.process.run(['node', $.plugin.root + '/bin/sandbox-exec.mjs', '--spec', run.out + '/sandbox.json',
+    const r = await $.process.run(['node', $.plugin.root + '/scripts/sandbox-exec.mjs', '--spec', run.out + '/sandbox.json',
       '--timeout-ms', String(timeoutMs), '--log', run.out + '/raw/commands.jsonl'], { stdin: String(input.command ?? ''), timeoutMs: 600_000 })
     const res = lastJson(r.stdout)
     if (!res || res.unavailable) return { deny: 'slop-verify: サンドボックスで実行できませんでした: ' + (res?.unavailable ?? r.stderr.slice(-800)) }
