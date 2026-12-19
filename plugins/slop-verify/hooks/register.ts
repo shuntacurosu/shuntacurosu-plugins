@@ -3,7 +3,7 @@ import type { SubRun } from '../types'
 
 let subLeft = 0
 function showStatus($: any) {
-  $.ui.status(subLeft ? `検証中 ${subLeft} 件` : undefined)
+  $.ui.status(subLeft ? `verifying: ${subLeft}` : undefined)
 }
 
 const skillTexts = new Set<string>()
@@ -28,9 +28,9 @@ function parseFindings(text: string): Array<Record<string, unknown>> {
 function notice(findings: Array<Record<string, unknown>>, out: string): string {
   const by = (s: string) => findings.filter(f => f.severity === s).length
   return [
-    `[slop-verify] /code-review は終わりました。指摘 ${findings.length} 件（important ${by('important')}、nit ${by('nit')}、pre_existing ${by('pre_existing')}）は、実行できる検証役が事象と実害を検証しています（20 分ほど）。`,
-    '検証済みの報告は、終わりしだい新しいメッセージで届きます。それまで、このレビューの指摘への対応は始めないでください。',
-    `検証の記録: ${out}`,
+    `[slop-verify] /code-review is done. A verifier that can run code is checking its ${findings.length} findings (important ${by('important')}, nit ${by('nit')}, pre_existing ${by('pre_existing')}) for event and harm (about 20 minutes).`,
+    'The verified report arrives in a new message as soon as it is done. Until then, do not start acting on the findings of this review.',
+    `Verification record: ${out}`,
   ].join('\n')
 }
 
@@ -43,24 +43,24 @@ const SUB_KEY = 'subagent-runs'
 const TICK_MS = 15_000
 const SUB_MAX_MS = 120 * 60 * 1000
 const STUCK_MS = 15 * 60 * 1000
-const SCOPE = '直前の /code-review が見た範囲（このコミットは、レビュー終了時の作業ツリーを写したもの）'
+const SCOPE = 'What the last /code-review looked at (this commit is a copy of the working tree when the review ended)'
 
 const SYSTEM_PROMPT = [
-  'あなたは slop-verify の検証役です。',
-  '最初のメッセージにある外枠・検証基準・対象の指摘に従って、レビューの指摘を検証してください。',
-  '作業場所は、検証のために作った一時的な写し（git worktree）です。',
+  'You are the slop-verify verifier.',
+  'Verify the review findings by following the wrapper, the verification criteria and the target findings in the first message.',
+  'Your workspace is a temporary copy (git worktree) made for verification.',
 ].join('\n')
 
 const GUIDE_BASH = [
-  'Bash ツールは、この検証では使えません（コマンドは PowerShell ツールだけを、サンドボックスに通して実行します）。',
-  '同じことを PowerShell ツールで実行してください。',
-  '例: ls → Get-ChildItem、cat f → Get-Content f、grep -n x f → Select-String -Pattern x -Path f、',
-  'head -n 20 f → Get-Content f -TotalCount 20、python x.py → & \'<外枠に書かれた Python>\' x.py',
+  'The Bash tool is not available in this verification (commands run only through the PowerShell tool, inside the sandbox). ',
+  'Run the same thing with the PowerShell tool. ',
+  'Examples: ls → Get-ChildItem, cat f → Get-Content f, grep -n x f → Select-String -Pattern x -Path f, ',
+  'head -n 20 f → Get-Content f -TotalCount 20, python x.py → & \'<the Python named in the wrapper>\' x.py',
 ].join('')
-const GUIDE_BG = 'この検証では、PowerShell をバックグラウンド（run_in_background）で実行できません。前景で、必要なら timeout（ミリ秒、最大 540000）を指定して実行してください。'
-const guideOutside = (wt: string) => 'この検証では、作業場所（' + wt + '）の外のファイルは読み書きできません。作業場所の中のパスを指定してください。'
+const GUIDE_BG = 'In this verification, commands cannot run in the background (run_in_background). Run them in the foreground, with a timeout (milliseconds, max 540000) if needed.'
+const guideOutside = (wt: string) => 'In this verification, files outside the workspace (' + wt + ') cannot be read or written. Give a path inside the workspace.'
 const PATH_KEYS: Record<string, string> = { Read: 'file_path', Write: 'file_path', Edit: 'file_path', NotebookEdit: 'notebook_path', Grep: 'path', Glob: 'path' }
-const GUIDE_GITBASH = 'Git Bash（bash.exe・sh.exe）や WSL は、このサンドボックスの中では起動できません。同じことを PowerShell のコマンドで書いてください。'
+const GUIDE_GITBASH = 'Git Bash (bash.exe, sh.exe) and WSL cannot start inside this sandbox. Write the same thing as PowerShell commands.'
 
 let verifierType: string | undefined
 const agentRun = new Map<string, string>()
@@ -122,7 +122,7 @@ async function registerVerifier($: any) {
   // the snapshot. The worktree goes in as cwd, and tool.call fences the verifier into it.
   const { agent } = await $.agent.register({
     name: 'verifier',
-    description: 'slop-verify が内部で使う検証役。自分から呼び出さない。',
+    description: 'The verifier that slop-verify uses internally. Do not call it yourself.',
     prompt: SYSTEM_PROMPT,
     tools: [windows ? 'PowerShell' : 'Bash', 'Read', 'Write', 'Edit', 'Grep', 'Glob'],
     model,
@@ -141,14 +141,14 @@ async function writeFallback($: any, run: SubRun, why: string) {
     try { findingsJson = await $.fs.read(run.out + '/input.txt') } catch { findingsJson = '[]' }
   }
   const text = [
-    '[slop-verify] /code-review の指摘 ' + run.count + ' 件の検証は、完了しませんでした（' + why + '）。',
-    '以下はレビューの指摘そのもので、未検証です。',
+    '[slop-verify] Verification of the ' + run.count + ' /code-review findings did not finish (' + why + ').',
+    'Below are the review findings as they are, unverified.',
     '',
     '```json',
     findingsJson.trim(),
     '```',
     '',
-    '検証の記録: ' + run.out,
+    'Verification record: ' + run.out,
   ].join('\n')
   await $.fs.write(run.out + '/delivery.md', text)
 }
@@ -167,7 +167,7 @@ async function startRun($: any, run: SubRun) {
     prepared = lastJson(r.stdout)
     if (!prepared) throw new Error('prepare printed no result (exit ' + r.exitCode + '): ' + r.stderr.slice(-500))
   } catch (err) {
-    await writeFallback($, run, '準備に失敗した: ' + String(err))
+    await writeFallback($, run, 'preparation failed: ' + String(err))
     await setPhase($, run.runId, 'finished')
     return
   }
@@ -180,10 +180,10 @@ async function startRun($: any, run: SubRun) {
   const costBefore = await sessionCost($)
   let spawned: any
   try {
-    spawned = await $.agent.spawn({ subagentType: verifierType, prompt, cwd: prepared.worktree, description: 'slop-verify: 指摘 ' + run.count + ' 件の検証' })
+    spawned = await $.agent.spawn({ subagentType: verifierType, prompt, cwd: prepared.worktree, description: 'slop-verify: verify ' + run.count + ' findings' })
   } catch (err) {
     await $.process.run(['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out,
-      '--agent-status', 'failed', '--reason', '検証役を起動できなかった: ' + String(err)], { timeoutMs: 5 * 60_000 }).catch(() => undefined)
+      '--agent-status', 'failed', '--reason', 'Could not start the verifier: ' + String(err)], { timeoutMs: 5 * 60_000 }).catch(() => undefined)
     await setPhase($, run.runId, 'finished')
     return
   }
@@ -201,9 +201,9 @@ async function finishRun($: any, run: SubRun, status: 'completed' | 'failed' | '
     ...(cost !== undefined ? ['--cost-usd', cost.toFixed(4)] : []), ...(reason ? ['--reason', reason] : [])]
   try {
     const r = await $.process.run(argv, { cwd: run.cwd, timeoutMs: 5 * 60_000 })
-    if (!lastJson(r.stdout)) await writeFallback($, run, '点検に失敗した（exit ' + r.exitCode + '）')
+    if (!lastJson(r.stdout)) await writeFallback($, run, 'the checks failed (exit ' + r.exitCode + ')')
   } catch (err) {
-    await writeFallback($, run, '点検に失敗した: ' + String(err))
+    await writeFallback($, run, 'the checks failed: ' + String(err))
   }
   await setPhase($, run.runId, 'finished')
 }
@@ -211,13 +211,13 @@ async function finishRun($: any, run: SubRun, status: 'completed' | 'failed' | '
 async function deliverRun($: any, run: SubRun) {
   let text: string
   try { text = await $.fs.read(run.out + '/delivery.md') } catch {
-    await writeFallback($, run, '届ける文がなかった')
+    await writeFallback($, run, 'there was no text to deliver')
     text = await $.fs.read(run.out + '/delivery.md')
   }
   const res = await $.prompt.submit({ text })
   if (res && typeof res === 'object' && 'drop' in res) return
   await setPhase($, run.runId, 'delivered')
-  $.ui.toast('slop-verify: 検証の結果を届けました')
+  $.ui.toast('slop-verify: delivered the verification result')
 }
 
 async function tick($: any) {
@@ -233,20 +233,20 @@ async function tick($: any) {
         if (run.cwd !== cwd) continue
         await updateRun($, run.runId, r => (r ? { ...r, sessionId: sid } : undefined))
         if (run.phase === 'queued' || run.phase === 'preparing') {
-          await writeFallback($, run, '前のセッションが終わり、検証を始められなかった')
+          await writeFallback($, run, 'the previous session ended before verification could start')
           await setPhase($, run.runId, 'finished')
         } else if (run.phase === 'spawned' || run.phase === 'finishing') {
-          await finishRun($, run, 'stopped', '前のセッションが終わったので、検証役は止まった。')
+          await finishRun($, run, 'stopped', 'The previous session ended, so the verifier stopped.')
         }
         continue
       }
       if (run.phase === 'queued') await startRun($, run)
       else if (run.phase === 'spawned' && !run.late && now - (run.spawnedAt ?? run.phaseAt) > SUB_MAX_MS) {
         await updateRun($, run.runId, r => (r ? { ...r, late: true } : undefined))
-        await finishRun($, run, 'stopped', '検証役が ' + SUB_MAX_MS / 60000 + ' 分を過ぎても終わらなかったので、結果を待たずに届けた（検証役はまだ動いている）。')
+        await finishRun($, run, 'stopped', 'The verifier did not finish within ' + SUB_MAX_MS / 60000 + ' minutes, so this was delivered without waiting for its result (the verifier is still running).')
       } else if (run.phase === 'reported') await finishRun($, run, run.agentStatus ?? 'completed')
       else if ((run.phase === 'preparing' || run.phase === 'finishing') && now - run.phaseAt > STUCK_MS) {
-        await writeFallback($, run, (run.phase === 'preparing' ? '準備' : '点検') + 'が ' + STUCK_MS / 60000 + ' 分たっても終わらなかった')
+        await writeFallback($, run, (run.phase === 'preparing' ? 'preparation' : 'the checks') + ' did not finish within ' + STUCK_MS / 60000 + ' minutes')
         await setPhase($, run.runId, 'finished')
       } else if (run.phase === 'finished') await deliverRun($, run)
     }
@@ -313,7 +313,7 @@ export const register: Register = (on) => {
     $.clock.every(TICK_MS, () => { void tick($) })
     await $.command.register({
       name: 'slop-verify-findings',
-      description: 'slop-verify: 指摘の JSON ファイルを、/code-review を経ずに検証役へ渡す',
+      description: 'slop-verify: send a findings JSON file to the verifier without going through /code-review',
       argumentHint: '<findings.json>',
     })
     return started
@@ -321,11 +321,11 @@ export const register: Register = (on) => {
 
   on('command.run', { command: 'slop-verify-findings' }, async ($, e) => {
     const file = e.args.trim().replace(/^"(.*)"$/, '$1')
-    if (!file) return { text: '使い方: /slop-verify-findings <指摘の JSON ファイル>' }
+    if (!file) return { text: 'Usage: /slop-verify-findings <findings JSON file>' }
     let answer: string
-    try { answer = await $.fs.read(file) } catch (err) { return { text: '読めませんでした: ' + String(err) } }
+    try { answer = await $.fs.read(file) } catch (err) { return { text: 'Could not read the file: ' + String(err) } }
     const findings = parseFindings(answer)
-    if (findings.length === 0) return { text: '指摘の JSON 配列が見つかりませんでした: ' + file }
+    if (findings.length === 0) return { text: 'No JSON array of findings found in: ' + file }
     const out = await queueRun($, answer, findings.length)
     subLeft += 1
     showStatus($)
@@ -347,14 +347,12 @@ export const register: Register = (on) => {
     if (key && run.worktree && typeof input[key] === 'string' && !isInside(run.worktree, input[key])) {
       return { deny: guideOutside(run.worktree) }
     }
-    if (e.tool === 'PowerShell') {
-      if (input.run_in_background) return { deny: GUIDE_BG }
-      if (typeof input.command === 'string' && looksLikeBash(input.command)) return { deny: GUIDE_GITBASH }
-    }
+    if ((e.tool === 'PowerShell' || e.tool === 'Bash') && input.run_in_background) return { deny: GUIDE_BG }
+    if (e.tool === 'PowerShell' && typeof input.command === 'string' && looksLikeBash(input.command)) return { deny: GUIDE_GITBASH }
     return next(e)
   })
 
-  on('tool.run', { tool: 'PowerShell' }, async ($, e, next) => {
+  on('tool.run', { tool: /^(PowerShell|Bash)$/ }, async ($, e, next) => {
     if (e.agentId === undefined) return next(e)
     const run = await runOfAgent($, e.agentId)
     if (!run || !run.sandbox) return next(e)
@@ -363,10 +361,10 @@ export const register: Register = (on) => {
     const r = await $.process.run(['node', $.plugin.root + '/scripts/sandbox-exec.mjs', '--spec', run.out + '/sandbox.json',
       '--timeout-ms', String(timeoutMs), '--log', run.out + '/raw/commands.jsonl'], { stdin: String(input.command ?? ''), timeoutMs: 600_000 })
     const res = lastJson(r.stdout)
-    if (!res || res.unavailable) return { deny: 'slop-verify: サンドボックスで実行できませんでした: ' + (res?.unavailable ?? r.stderr.slice(-800)) }
+    if (!res || res.unavailable) return { deny: 'slop-verify: could not run in the sandbox: ' + (res?.unavailable ?? r.stderr.slice(-800)) }
     const stderr = [res.stderr, res.code ? 'Exit code ' + res.code : ''].filter(Boolean).join('\n')
     return { result: { stdout: res.stdout, stderr, interrupted: !!res.timedOut } }
-  }).catch(($, e, next) => (next.called ? next(e) : { deny: 'slop-verify: サンドボックスの処理が失敗したので、実行しませんでした。' }))
+  }).catch(($, e, next) => (next.called ? next(e) : { deny: 'slop-verify: the sandbox step failed, so the command did not run.' }))
 
   on('skill.prompt', async ($, e, next) => {
     const r = await next(e)
@@ -402,7 +400,7 @@ export const register: Register = (on) => {
       if (mine.phase === 'spawned' && !mine.late) {
         await setPhase($, mine.runId, 'reported', { agentStatus: e.status, ...(costAfter !== undefined ? { costAfter } : {}) })
       }
-      return { consumed: 'slop-verify: 検証役の報告は、点検のあと新しいメッセージで届けます' }
+      return { consumed: 'slop-verify: the verifier report will arrive in a new message after the checks' }
     }
     const answer = answers.get(e.agentId)
     if (!reviewers.has(e.agentId) || answer === undefined || e.status !== 'completed') return r

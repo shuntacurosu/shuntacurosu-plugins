@@ -1,94 +1,98 @@
 # slop-verify
 
-`/code-review` の指摘を、そのまま渡さずに差し止めます。実行できる検証役のサブエージェントが、指摘ごとに「事象が起きるか」と「実害があるか」を確かめます。確かめた結果だけを、新しいメッセージで届けます。
+Holds back `/code-review` findings instead of passing them on as they are. A verifier subagent that can run code checks each finding for whether the event happens and whether it causes real harm. Only the checked result is delivered, in a new message.
 
-## インストール
+## Install
 
-Claude Code のプロンプトで、次のコマンドを実行します。
+Run this command at the Claude Code prompt.
 
 ```
 /plugin install slop-verify --marketplace shuntacurosu/shuntacurosu-plugins
 ```
 
-## 用意するもの
+## Requirements
 
-- Node.js 20 以上と npm が PATH にあること。検証の準備と点検を Node で行います。
-- git。検証役は、作業ツリーの写し（git worktree）の中で作業します。
-- Python のプロジェクトでは、リポジトリの `.venv`。検証役はその Python を使います。
-- Windows では PowerShell 7（`pwsh`）。検証役のコマンドを、Microsoft MXC のサンドボックスの中で実行します。
+- Node.js 20 or later and npm on PATH. Node prepares and checks each verification.
+- git. The verifier works inside a copy of the working tree (git worktree).
+- For Python projects, the repository's `.venv`. The verifier uses that Python.
+- On Windows, PowerShell 7 (`pwsh`). The verifier's commands run inside the Microsoft MXC sandbox.
+- On Linux, bash and bubblewrap (`bwrap`). The verifier's commands run inside the MXC sandbox (bubblewrap).
 
-最初の検証のときに、`@microsoft/mxc-sdk` をプラグインのデータのフォルダへ `npm install` します（約 90 MB、Windows だけ）。
+On the first verification, `@microsoft/mxc-sdk` is installed with `npm install` into the plugin's data folder (about 90 MB, Windows and Linux).
 
-## 使い方
+## Usage
 
-1. 対話のセッションで `/code-review` を実行します。
-2. レビューが終わると、指摘の代わりに「検証しています」という知らせが届きます。
-3. 検証が終わると、報告が新しいメッセージで届きます。検証には 20〜40 分ほどかかります。
+1. Run `/code-review` in an interactive session.
+2. When the review ends, a notice that the findings are being verified arrives instead of the findings.
+3. When the verification ends, the report arrives in a new message. Verification takes about 20 to 40 minutes.
 
-報告は 4 つの節に分かれます。
+The report has four sections.
 
-| 節 | 意味 |
+| Section | Meaning |
 |---|---|
-| 証明された Important | 利用者に見える実害を、公開 API で再現した。直す対象 |
-| Important（実害未証明・実行環境） | 実行環境の理由で再現できないが、コードから失敗が決まる |
-| 未証明・契約不明 | 正当な使い方かどうかが文書から決まらない。人が判断する |
-| Nit | 見送ってよい |
+| Proven Important | Real harm that users can see, reproduced through the public API. To fix |
+| Important (harm unproven, execution environment) | Cannot be reproduced for execution-environment reasons, but the code determines the failure |
+| Unproven or contract unknown | The documents do not settle whether the usage is legitimate. A person decides |
+| Nit | May be skipped |
 
-`/slop-verify-findings <指摘の JSON>` を使うと、`/code-review` を経ずに、手元の指摘を検証役へ渡せます。
+With `/slop-verify-findings <findings JSON>`, you can send findings you already have to the verifier without going through `/code-review`.
 
-検証の基準は [policy/REVIEW.md](policy/REVIEW.md) にあります。
+The verification criteria are in [policy/REVIEW.md](policy/REVIEW.md).
 
-## リポジトリごとの設定
+## Per-repository settings
 
-検証役の環境は、検証するリポジトリから自動で決まります。変えたいときは、リポジトリに `.claude/slop-verify.json` を置きます。どの項目も省略できます。
+The verifier's environment is set automatically from the repository being verified. To change it, put `.claude/slop-verify.json` in the repository. Every field is optional.
 
-| 項目 | 既定 |
+| Field | Default |
 |---|---|
-| `python` | リポジトリの `.venv` の Python |
-| `pythonpath` | `src` があれば `src`、なければリポジトリの直下 |
-| `copyIgnored` | `pythonpath` の下で git が無視している `.py`（生成された `_version.py` など）。写しにコピーする |
-| `submodules` | `.gitmodules` があれば、写しで submodule を初期化する |
-| `rules` | 検証役に守らせる文の配列。例: `["ext/ の submodule は変更しない。"]` |
-| `sandboxReadonly` | サンドボックスの中で読ませるフォルダの配列 |
+| `python` | The Python in the repository's `.venv` |
+| `pythonpath` | `src` if it exists, otherwise the repository root |
+| `copyIgnored` | `.py` files that git ignores under `pythonpath` (such as a generated `_version.py`). They are copied into the copy |
+| `submodules` | If `.gitmodules` exists, submodules are initialized in the copy |
+| `rules` | An array of sentences the verifier must follow. Example: `["Do not change the submodule under ext/."]` |
+| `sandboxReadonly` | An array of folders the sandbox may read |
 
-## 環境変数
+## Environment variables
 
-| 変数 | 意味 |
+| Variable | Meaning |
 |---|---|
-| `SLOP_VERIFY_MODEL` | 検証役のモデル。既定は `opus` |
-| `SLOP_VERIFY_EFFORT` | 検証役の effort。既定は `xhigh` |
-| `SLOP_VERIFY_MAX_TURNS` | 検証役の最大ターン数。既定は 400 |
-| `SLOP_VERIFY_POLICY` | 検証基準のファイル。既定は `policy/REVIEW.md` |
-| `SLOP_VERIFY_OFF=1` | 何もしない |
+| `SLOP_VERIFY_MODEL` | The verifier's model. Default `opus` |
+| `SLOP_VERIFY_EFFORT` | The verifier's effort. Default `xhigh` |
+| `SLOP_VERIFY_MAX_TURNS` | The verifier's maximum number of turns. Default 400 |
+| `SLOP_VERIFY_POLICY` | The verification criteria file. Default `policy/REVIEW.md` |
+| `SLOP_VERIFY_OFF=1` | Do nothing |
 
-## 検証役にできること
+## What the verifier can do
 
-- 検証役は、作業ツリーの写しの中で作業します。写しには、未コミットの変更も入ります。
-- Windows では、検証役のコマンドは PowerShell で、MXC のサンドボックスの中で動きます。
-  - 書けるのは写しの中だけです。
-  - ネットワークは使えません。
-  - 環境変数は、許可したものだけが渡ります。
-- Bash ツールは使えません。使おうとすると、PowerShell で実行するよう案内します。
-- Read・Write・Edit・Grep・Glob で写しの外を指すと、拒否します。
-- 点検では、元の checkout が検証の前後で変わっていないかを確かめます。
+- The verifier works inside a copy of the working tree. The copy includes uncommitted changes.
+- The verifier's commands run in PowerShell on Windows and in Bash on Linux, inside the MXC sandbox.
+  - It can write only inside the copy. On Linux, writes outside the copy (including `/tmp`) do not fail, and they vanish when the command ends.
+  - There is no network.
+  - Only allowed environment variables are passed in.
+  - Past the timeout, the command is stopped together with the child processes it started.
+- On Windows the Bash tool is not available. When the verifier tries it, it is told to run the command in PowerShell.
+- Read, Write, Edit, Grep and Glob calls that point outside the copy are refused.
+- The checks confirm that the original checkout is the same before and after the verification.
 
-## 記録の場所
+## Where the records are
 
-検証ごとの記録は、プラグインのデータのフォルダの `runs/<id>/` に残ります。
+The records of each verification stay in `runs/<id>/` in the plugin's data folder.
 
-| ファイル | 中身 |
+| File | Contents |
 |---|---|
-| `delivery.md` | セッションに届けた文 |
-| `report.md`・`verdicts.json` | 検証役の報告書と、指摘ごとの判定 |
-| `work/` | 検証役が書いたスクリプトと出力 |
-| `run.json` | コミット、検証基準の版、費用、時間、点検の結果、状態（`ok`・`invalid`・`failed`） |
+| `delivery.md` | The text delivered to the session |
+| `report.md`, `verdicts.json` | The verifier's report and the verdict for each finding |
+| `work/` | Scripts and outputs the verifier wrote |
+| `run.json` | Commit, criteria version, cost, time, check results, status (`ok`, `invalid`, `failed`) |
 
-## 知っておくこと
+## Good to know
 
-- 対話のセッションでだけ動きます。`claude -p` では動きません。
-- MXC のサンドボックスは、今は Windows だけです。ほかの OS では、検証役は Bash をサンドボックスなしで使います。書き込みは、点検の前後の比較で見つけます。
-- 検証役は、元のリポジトリの `.git` を読めます。コミット済みの内容と ref は見えます。
-- 費用は、検証の間のセッション全体の費用の増分です。指摘 20 件ほどで 5 USD 前後でした。
-- 前のセッションで終わらなかった検証は、次のセッションの開始時に「未検証」として届けます。120 分を過ぎた検証も、結果を待たずに「未検証」として届けます。
+- It works only in interactive sessions. It does not work with `claude -p`.
+- The MXC sandbox works on Windows and Linux. On macOS the verifier uses Bash without a sandbox (not tested on macOS). The checks find writes by comparing before and after.
+- On Linux, when the sandbox cannot be used (no bubblewrap, namespaces cannot be created and so on), it also runs without a sandbox. The first line of the report says "sandbox: none", and the reason is in `sandbox.reason` in `run.json`.
+- Inside Docker, bubblewrap cannot create namespaces under the default seccomp. Pass `--security-opt seccomp=unconfined`, or a seccomp profile that allows `clone`, `unshare`, `mount`, `umount2` and `pivot_root`. A non-root user (`--user`) and `--init` are also recommended. The tested settings are in [notes/linux-sandbox in llm-slop-research](https://github.com/shuntacurosu/llm-slop-research/tree/main/notes/linux-sandbox).
+- The verifier can read the original repository's `.git`. It can see committed content and refs.
+- The cost is how much the whole session's cost grew during the verification. About 20 findings cost around 5 USD.
+- A verification that did not finish in the previous session is delivered as "unverified" when the next session starts. A verification that runs past 120 minutes is also delivered as "unverified" without waiting for its result.
 
-このプラグインは [llm-slop-research](https://github.com/shuntacurosu/llm-slop-research) の実験 E5・E8 で作りました。
+This plugin was built in experiments E5 and E8 of [llm-slop-research](https://github.com/shuntacurosu/llm-slop-research).

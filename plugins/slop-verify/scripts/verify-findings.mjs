@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '..');
 const slash = p => p.replace(/\\/g, '/');
+const WIN = process.platform === 'win32';
 
 function parseArgs(argv) {
   const a = {};
@@ -145,18 +146,18 @@ const firstSentence = s => String(s || '').split(/(?<=[.。])\s/)[0].slice(0, 30
 
 function composeDelivery(run, findings, verdicts) {
   const L = [];
-  const meta = '検証基準: ' + (run.policy || '?') + '、' + (run.durationMin ?? '?') + ' 分、'
-    + (typeof run.costUsd === 'number' ? run.costUsd.toFixed(2) + ' USD（セッション全体の増分）' : '費用不明')
-    + '、サンドボックス: ' + (run.sandbox && run.sandbox.available ? 'MXC' : 'なし');
+  const meta = 'criteria: ' + (run.policy || '?') + ', ' + (run.durationMin ?? '?') + ' min, '
+    + (typeof run.costUsd === 'number' ? run.costUsd.toFixed(2) + ' USD (increase for the whole session)' : 'cost unknown')
+    + ', sandbox: ' + (run.sandbox && run.sandbox.available ? 'MXC' : 'none');
   if (Array.isArray(verdicts)) {
-    L.push('[slop-verify] 直前の /code-review の指摘 ' + findings.length + ' 件を、実行できる検証役が検証しました（' + meta + '）。');
+    L.push('[slop-verify] A verifier that can run code checked the ' + findings.length + ' findings from the last /code-review (' + meta + ').');
     if (run.status !== 'ok') {
-      L.push('注意: 検証の点検を通っていません（状態: ' + run.status + '）。' + JSON.stringify(run.checks || {}));
+      L.push('Note: the verification did not pass its checks (status: ' + run.status + '). ' + JSON.stringify(run.checks || {}));
     }
-    for (const n of run.notes || []) L.push('注意: ' + n);
-    L.push('「証明された Important」と「Important（実害未証明・実行環境）」は直す対象です。',
-      '「未証明・契約不明」は、自分で直すか見送るかを決めず、利用者に判断を求めてください（未証明は、誤りの証拠ではありません）。',
-      '「Nit」は見送ってよく、根拠を見送る理由（Review notes）に使えます。', '');
+    for (const n of run.notes || []) L.push('Note: ' + n);
+    L.push('"Proven Important" and "Important (harm unproven, execution environment)" are to be fixed.',
+      'For "Unproven or contract unknown", do not decide by yourself whether to fix or skip. Ask the user to decide (unproven is not evidence of being wrong).',
+      '"Nit" may be skipped. Its basis can serve as the reason for skipping (Review notes).', '');
     const byId = new Map(findings.map(f => [f.id, f]));
     const open = v => v.event === 'unproven' || v.harm === 'unproven' || v.contract_unknown === true;
     const sec = (title, list) => {
@@ -164,27 +165,27 @@ function composeDelivery(run, findings, verdicts) {
       L.push('## ' + title);
       for (const v of list) {
         const f = byId.get(v.id);
-        const tags = [v.proof, '事象: ' + v.event, '実害: ' + v.harm];
-        if (v.contract_unknown) tags.push('契約不明');
-        if (v.origin === 'new') tags.push('重要度: ' + v.severity + (open(v) && v.severity === 'Nit' ? '（未証明・契約不明）' : ''));
-        L.push('- #' + v.id + ' ' + v.location + '（' + tags.join('、') + '）' + (f ? ' — ' + firstSentence(f.summary) : ''));
-        L.push('  根拠: ' + v.note);
+        const tags = [v.proof, 'event: ' + v.event, 'harm: ' + v.harm];
+        if (v.contract_unknown) tags.push('contract unknown');
+        if (v.origin === 'new') tags.push('severity: ' + v.severity + (open(v) && v.severity === 'Nit' ? ' (unproven or contract unknown)' : ''));
+        L.push('- #' + v.id + ' ' + v.location + ' (' + tags.join(', ') + ')' + (f ? ' — ' + firstSentence(f.summary) : ''));
+        L.push('  Basis: ' + v.note);
       }
       L.push('');
     };
     const rv = verdicts.filter(v => v.origin !== 'new');
-    sec('証明された Important（直す対象）', rv.filter(v => v.severity === 'Important'));
-    sec('Important（実害未証明・実行環境。直す対象。実害は未証明と明記する）', rv.filter(v => v.severity === 'Important-env'));
-    sec('未証明・契約不明（人の判断が必要）', rv.filter(v => v.severity === 'Nit' && open(v)));
-    sec('Nit（見送ってよい）', rv.filter(v => v.severity === 'Nit' && !open(v)));
-    sec('検証中に見つかった別の問題', verdicts.filter(v => v.origin === 'new'));
+    sec('Proven Important (to fix)', rv.filter(v => v.severity === 'Important'));
+    sec('Important (harm unproven, execution environment; to fix; state that the harm is unproven)', rv.filter(v => v.severity === 'Important-env'));
+    sec('Unproven or contract unknown (needs a human decision)', rv.filter(v => v.severity === 'Nit' && open(v)));
+    sec('Nit (may be skipped)', rv.filter(v => v.severity === 'Nit' && !open(v)));
+    sec('Other problems found during verification', verdicts.filter(v => v.origin === 'new'));
   } else {
-    L.push('[slop-verify] 直前の /code-review の指摘 ' + findings.length + ' 件の検証は、完了しませんでした（状態: ' + run.status
-      + (run.error ? '、' + String(run.error).split(/\r?\n/)[0] : '') + '）。');
-    for (const n of run.notes || []) L.push('注意: ' + n);
-    L.push('以下はレビューの指摘そのもので、未検証です。', '', '```json', JSON.stringify(findings, null, 2), '```', '');
+    L.push('[slop-verify] Verification of the ' + findings.length + ' findings from the last /code-review did not finish (status: ' + run.status
+      + (run.error ? ', ' + String(run.error).split(/\r?\n/)[0] : '') + ').');
+    for (const n of run.notes || []) L.push('Note: ' + n);
+    L.push('Below are the review findings as they are, unverified.', '', '```json', JSON.stringify(findings, null, 2), '```', '');
   }
-  L.push('検証の記録: ' + run.out + '/report.md');
+  L.push('Verification record: ' + run.out + '/report.md');
   return L.join('\n') + '\n';
 }
 
@@ -199,7 +200,7 @@ function ensureSdk(workRoot) {
   fs.mkdirSync(tmp, { recursive: true });
   const t0 = Date.now();
   const r = spawnSync('npm', ['install', '--prefix', tmp, '--no-audit', '--no-fund', '--no-save', MXC_SDK],
-    { windowsHide: true, encoding: 'utf8', shell: process.platform === 'win32' });
+    { windowsHide: true, encoding: 'utf8', shell: WIN });
   const install = { ms: Date.now() - t0, exit: r.status };
   if (r.status !== 0) {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -215,7 +216,7 @@ function ensureSdk(workRoot) {
 }
 
 function sandboxProbe(workRoot) {
-  if (process.platform !== 'win32') return { available: false, reason: 'the MXC sandbox runs on Windows only in this version' };
+  if (!WIN && process.platform !== 'linux') return { available: false, reason: 'the MXC sandbox runs on Windows and Linux only in this version' };
   const s = ensureSdk(workRoot);
   if (s.error) return { available: false, reason: s.error, install: s.install };
   const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--probe', '--sdk-dir', s.sdkDir],
@@ -226,29 +227,30 @@ function sandboxProbe(workRoot) {
 }
 
 function findShell() {
-  for (const name of ['pwsh', 'powershell']) {
-    const r = spawnSync('where', [name], { windowsHide: true, encoding: 'utf8' });
+  const [finder, names] = WIN ? ['where', ['pwsh', 'powershell']] : ['which', ['bash']];
+  for (const name of names) {
+    const r = spawnSync(finder, [name], { windowsHide: true, encoding: 'utf8' });
     const hit = r.status === 0 && r.stdout.split(/\r?\n/).find(Boolean);
     if (hit) return slash(hit.trim());
   }
-  throw new Error('neither pwsh nor powershell was found on PATH');
+  throw new Error(names.join(' or ') + ' was not found on PATH');
 }
 
 function sandboxSpec(setup, repo, wt, py) {
   const ro = new Set();
   const add = p => { if (p) ro.add(slash(path.resolve(p)).replace(/\/$/, '')); };
   if (py) {
-    const venvCfg = path.join(path.dirname(py.python), '..', 'pyvenv.cfg');
-    if (fs.existsSync(venvCfg)) {
-      add(path.dirname(venvCfg));
-      const home = (fs.readFileSync(venvCfg, 'utf8').match(/^home\s*=\s*(.+)$/m) || [])[1];
-      add(home && home.trim());
-    } else add(path.dirname(py.python));
+    const r = spawnSync(py.python, ['-c', 'import sys; print(sys.prefix); print(sys.base_prefix)'], { windowsHide: true, encoding: 'utf8' });
+    const prefixes = r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
+    if (prefixes.length) prefixes.forEach(add);
+    else add(path.dirname(py.python));
   }
-  add(path.resolve(git(repo, ['--exec-path']), '..', '..', '..'));
   add(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
   const shell = findShell();
-  add(path.dirname(shell));
+  if (WIN) {
+    add(path.resolve(git(repo, ['--exec-path']), '..', '..', '..'));
+    add(path.dirname(shell));
+  }
   for (const p of setup.sandboxReadonly) add(path.resolve(repo, p));
   return {
     cwd: wt, shell, rw: [wt], ro: [...ro], deny: [],
@@ -258,26 +260,37 @@ function sandboxSpec(setup, repo, wt, py) {
 }
 
 function sandboxText(sandbox, wt) {
-  if (sandbox.available) {
+  const tool = WIN ? 'with the PowerShell tool (the Bash tool is not available)' : 'with the Bash tool';
+  const long = '  - For long jobs, set the tool timeout (milliseconds, max 540000). Commands cannot run in the background (run_in_background).';
+  if (!sandbox.available) {
     return [
-      '- コマンドは PowerShell ツールで実行する（Bash ツールは使えない）。コマンドは Microsoft MXC のサンドボックスの中で実行される。',
-      '  - 毎回 ' + wt + ' を作業フォルダとして始まる。Set-Location（cd）は次の呼び出しに残らない。',
-      '  - 書けるのは ' + wt + ' の中だけ。ネットワークは使えない。作業場所の外は、許された道具（Python 環境・Git・PowerShell）を除いて読めない。',
-      '  - Git Bash（bash.exe・sh.exe）は起動できない。git は読み取り（log・show・diff・status・grep）だけ使える。',
-      '  - PYTHONPATH などの環境変数は、あらかじめ設定してある。',
+      '- Run commands ' + tool + '. The sandbox is not available on this machine (' + (sandbox.reason || 'reason unknown') + ').',
+      '  - Do not write outside the workspace. If you do, the verification fails its checks.',
+      long,
     ].join('\n');
   }
   return [
-    '- コマンドは PowerShell ツールで実行する（Bash ツールは使えない）。この機械ではサンドボックスが使えない（' + (sandbox.reason || '理由不明') + '）。',
-    '  - 作業場所の外に書き込まない。書き込むと、検証の点検を通らない。',
+    '- Run commands ' + tool + '. Commands run inside the Microsoft MXC sandbox.',
+    '  - Each call starts in ' + wt + ' as the working folder. ' + (WIN ? 'Set-Location (cd)' : 'cd') + ' does not carry over to the next call.',
+    '  - You can write only inside ' + wt + '. There is no network. Outside the workspace you can read nothing except the allowed tools (the Python environment, Git, ' + (WIN ? 'PowerShell' : 'system commands') + ').',
+    ...(WIN ? [
+      '  - Git Bash (bash.exe, sh.exe) cannot start. You can use git only to read (log, show, diff, status, grep).',
+    ] : [
+      '  - Writes outside the workspace (including /tmp) vanish when the command ends, even if they seem to succeed. Write what you want to keep in ' + wt + '/slop-exp.',
+      '  - You can use git only to read (log, show, diff, status, grep). git restore, checkout and stash do not work. To restore a file, use `git show HEAD:<file> > <file>`.',
+    ]),
+    '  - PYTHONPATH and the other environment variables are already set.',
+    long,
   ].join('\n');
 }
 
 function pythonText(py) {
-  if (!py) return '- Python 環境は見つからなかった（リポジトリに .venv がない）。Python が要る検証は、実行環境の理由で実行できないと書く。';
+  if (!py) return '- No Python environment was found (the repository has no .venv). For checks that need Python, write that they cannot run for execution-environment reasons.';
+  const example = WIN ? "$env:PYTHONPATH = '" + py.pythonpath + "'; & '" + py.python + "' slop-exp/check_1.py"
+    : "PYTHONPATH='" + py.pythonpath + "' '" + py.python + "' slop-exp/check_1.py";
   return [
-    '- Python: ' + py.python + '。PYTHONPATH に ' + py.pythonpath + ' を指定して実行する（`python -I` は PYTHONPATH を無視するので使わない）。',
-    "  例: `$env:PYTHONPATH = '" + py.pythonpath + "'; & '" + py.python + "' slop-exp/check_1.py`",
+    '- Python: ' + py.python + '. Run it with PYTHONPATH set to ' + py.pythonpath + ' (do not use `python -I`; it ignores PYTHONPATH).',
+    '  Example: `' + example + '`',
   ].join('\n');
 }
 
@@ -422,13 +435,13 @@ async function finish(argv) {
       run.original.after = c.after;
       run.checks.original = { unchanged: c.unchanged, headMoved: c.headMoved, refChanged: c.refChanged, changed: c.changed };
       if (!c.unchanged) {
-        const what = [c.headMoved ? 'HEAD が動いた' : '', c.refChanged ? 'ブランチが変わった' : '',
-          c.changed.length ? 'ファイル: ' + c.changed.slice(0, 10).join(', ') + (c.changed.length > 10 ? ' ほか' : '') : ''].filter(Boolean).join('、');
+        const what = [c.headMoved ? 'HEAD moved' : '', c.refChanged ? 'the branch changed' : '',
+          c.changed.length ? 'files: ' + c.changed.slice(0, 10).join(', ') + (c.changed.length > 10 ? ' and more' : '') : ''].filter(Boolean).join('; ');
         if (sandboxed) {
-          (run.notes ||= []).push('検証中に元の checkout が変わった（' + what + '）。推論: 検証役のコマンドはサンドボックスで元の checkout に書けないので、検証役以外による変更と考えられる。');
+          (run.notes ||= []).push('The original checkout changed during verification (' + what + '). Inference: the sandbox keeps the verifier\'s commands from writing to the original checkout, so something other than the verifier likely made the change.');
         } else {
           originalOk = false;
-          (run.notes ||= []).push('検証中に元の checkout が変わった（' + what + '）。サンドボックスがないため、検証役が書いた可能性を否定できない。');
+          (run.notes ||= []).push('The original checkout changed during verification (' + what + '). There is no sandbox, so we cannot rule out that the verifier made the change.');
         }
       }
     }
@@ -441,7 +454,7 @@ async function finish(argv) {
       run.summary = { Important: count('Important'), 'Important-env': count('Important-env'), Nit: count('Nit'),
         new: verdicts.filter(x => x.origin === 'new').length };
     } else verdicts = null;
-    if (run.agentStatus !== 'completed') run.error = '検証役が終わらなかった（' + run.agentStatus + '）';
+    if (run.agentStatus !== 'completed') run.error = 'the verifier did not finish (' + run.agentStatus + ')';
   } catch (e) {
     run.status = 'failed';
     run.error = String(e && e.stack || e);

@@ -6,9 +6,9 @@ const RUN = {
   phase: 'spawned', phaseAt: 0, createdAt: 0, agentId: 'verifier-1', worktree: WT, sandbox: true,
 }
 
-function world($: any, on: any) {
-  mock.store(on, { 'subagent-runs': { 'run-1': RUN } })
-  mock.env(on, { OS: 'Windows_NT' })
+function world($: any, on: any, { os = 'Windows_NT', sandbox = true }: { os?: string, sandbox?: boolean } = {}) {
+  mock.store(on, { 'subagent-runs': { 'run-1': { ...RUN, sandbox } } })
+  mock.env(on, os ? { OS: os } : {})
   on('tool.call', () => ({ result: 'reached' }))
   on('process.run', () => ({ value: { exitCode: 0, stderr: '',
     stdout: JSON.stringify({ code: 3, stdout: 'in the sandbox', stderr: 'oops', timedOut: false, ms: 5, id: 'x' }) } }))
@@ -17,7 +17,7 @@ function world($: any, on: any) {
 test('the verifier is refused Bash and pointed to PowerShell', async ($, on) => {
   world($, on)
   const r = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'verifier-1' })
-  expect(r.deny).toContain('PowerShell ツールで実行してください')
+  expect(r.deny).toContain('Run the same thing with the PowerShell tool')
 })
 
 test('the verifier cannot read or write outside its worktree', async ($, on) => {
@@ -60,4 +60,20 @@ test('other loops are left alone', async ($, on) => {
   expect(other.result).toEqual('reached')
   const main = await $.tool.call({ tool: 'Read', file_path: 'D:/repo/README.rst' })
   expect(main.result).toEqual('reached')
+})
+
+test('on Linux the verifier runs Bash in the sandbox, never in the background', async ($, on) => {
+  world($, on, { os: '' })
+  const sh = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'verifier-1' })
+  expect(sh.result).toEqual({ stdout: 'in the sandbox', stderr: 'oops\nExit code 3', interrupted: false })
+  const bg = await $.tool.call({ tool: 'Bash', command: 'sleep 1', run_in_background: true, agentId: 'verifier-1' })
+  expect(bg.deny).toContain('run_in_background')
+  const read = await $.tool.call({ tool: 'Read', file_path: '/home/me/repo/README.rst', agentId: 'verifier-1' })
+  expect(read.deny).toContain(WT)
+})
+
+test('without a sandbox the verifier runs Bash as it is', async ($, on) => {
+  world($, on, { os: '', sandbox: false })
+  const sh = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'verifier-1' })
+  expect(sh.result).toEqual('reached')
 })

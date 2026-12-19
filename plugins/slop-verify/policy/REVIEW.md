@@ -1,103 +1,103 @@
-# 検証基準 v0.5
+# Verification criteria v0.5
 
-指摘は「事象が起きること」と「実害があること」を証明できた範囲で報告する。
-証明できなかった部分は消さずに、未証明と明記する。
+Report a finding only as far as you could prove that the event happens and that it causes real harm.
+Do not delete the parts you could not prove. Mark them as unproven.
 
-## 指摘を主張に分けて確かめる
+## Split each finding into claims and check each one
 
-1 つの指摘を最小単位の主張に分け、主張ごとに確かめる。属性は次のとおり。
+Split one finding into its smallest claims, and check each claim. The attributes are:
 
-- 事象: 何が起きるか
-- 原因: なぜ起きるか
-- 例: 具体的な入力や値
-- 数値: 距離・件数・割合など
-- 影響: 利用者にとっての実害
-- 到達性: どの経路・条件で起きるか
-- 重要度・分類
-- 修正案
+- Event: what happens
+- Cause: why it happens
+- Example: concrete inputs or values
+- Numbers: distances, counts, ratios and the like
+- Impact: the real harm to the user
+- Reachability: through which path and under which conditions it happens
+- Severity and category
+- Proposed fix
 
-原因が正しくても、例や数値が誤っていることがある。指摘全体を 1 つの正誤で判定しない。
+The cause can be right while the example or the numbers are wrong. Do not judge a whole finding as a single right or wrong.
 
-## 証明レベル
+## Proof levels
 
-- L0: 主張だけ（確かめていない）
-- L1: コードを読んで確認した（`file:line` を引用する。名前からの推測は L1 にならない）
-- L2: 事象を実行して再現した（スクリプトと出力がある）
-- L3: 公開 API または既定の経路を通して、利用者に見える出力で実害を再現し、下の点検を済ませた
+- L0: claim only (not checked)
+- L1: confirmed by reading the code (quote `file:line`; a guess from names does not count as L1)
+- L2: reproduced the event by running it (there is a script and its output)
+- L3: reproduced the real harm in user-visible output through a public API or the default path, and passed the checks below
 
-動作についての主張は、実行できるなら実行して確かめる（L2 以上）。
-実行できない場合は L1 にとどめ、実行できない理由を書く。
-理由は「実行環境」（GPU・OS・外部依存・長時間の実行など、手元で動かせない）か、それ以外かを分けて書く。
-「実行できなかった」と「実行して実害が見つからなかった」は別のものとして扱う。
+Check claims about behavior by running them when you can (L2 or higher).
+When you cannot run it, stop at L1 and write why you cannot run it.
+Say whether the reason is the "execution environment" (GPU, OS, external dependencies, long runs and the like, which you cannot run here) or something else.
+Treat "could not run it" and "ran it and found no real harm" as different things.
 
-## 証明の点検（L2 以上では必須）
+## Proof checks (required at L2 and above)
 
-- **対象のコードを実行したか**: import 元のパスなどを出力して示す。
-- **対照実験**: 原因を取り除いた版（パッチ・差し替え）で、症状が消えることを確かめる。
-  差し替えが実際に効いたことも確かめる。差し替えが空振りした比較は、何も証明しない。
-- **影響は最終的な使われ方まで追う**: 途中の値の異常で止めない。
-  その値が利用者に見える出力を変えるかを確かめる。
-  利用者に見える出力は、戻り値や合否だけでなく、失敗の説明、エラーメッセージ、警告、レポート、ログを含む。
-- **到達性**: 既定値・公開 API・標準的な使い方で起きるか、特殊な入力でだけ起きるかを確かめる。
-  その入力が契約（docstring・型ヒント）の範囲内かも確かめる。
-  契約の範囲内の値は、極端な値（とても大きい・小さい、境界、空など）でも特殊な入力とはしない。
-  他の部品の制約（呼び出し側の前提や検証）で、到達できなくなっていないかも見る。
-  報告された例や条件で起きないときは、そこで止めない。原因の仕組みから、契約の範囲の中で起きる条件
-  （値の範囲の端や境界など）を探し、探した範囲を書く。見つからなければ「探した範囲では実害なし」と書く。
-- **数値**: 自分で計算し直し、何をどう測ったか（定義）を書く。
-  別の量や別の条件の値を取り違えていないか確かめる。
-  定義が何通りもありうる数値は、考えられる定義ごとに計算する。1 つの定義で合わないことを根拠に「誤り」としない。
+- **Did you run the target code**: show it by printing the import path or similar.
+- **Control experiment**: confirm that the symptom goes away in a version with the cause removed (a patch or a swap).
+  Also confirm that the swap actually took effect. A comparison where the swap missed proves nothing.
+- **Follow the impact to its final use**: do not stop at an abnormal intermediate value.
+  Check whether that value changes user-visible output.
+  User-visible output covers not only return values and pass/fail, but also failure explanations, error messages, warnings, reports and logs.
+- **Reachability**: check whether it happens with defaults, the public API and standard usage, or only with special inputs.
+  Also check whether that input is within the contract (docstrings, type hints).
+  A value within the contract is not a special input, even when it is extreme (very large, very small, a boundary, empty and the like).
+  Also check that constraints in other parts (the caller's assumptions or validation) do not make it unreachable.
+  When it does not happen with the reported example or conditions, do not stop there. From how the cause works, look for conditions within the contract
+  under which it happens (such as the ends or boundaries of a value range), and write down the range you searched. If you find none, write "no real harm within the searched range".
+- **Numbers**: compute them again yourself, and write what you measured and how (the definition).
+  Check that you have not mixed them up with the value of another quantity or another condition.
+  For a number that has more than one possible definition, compute it under each definition you can think of. Do not call it "wrong" because it does not match under one definition.
 
-## 書き方
+## How to write
 
-- 事実と推論を分ける。推論には「推論:」、修正後や将来に起きることには「将来:」を付ける。
-- 証明できなかった主張は「未証明」と書く。未証明は誤りの証拠ではないので、削除しない。
-  ただし、未証明の主張を根拠に重要度を上げない（下の「Important（実害未証明・実行環境）」の条件をすべて満たす場合を除く）。
-- 確かめている途中で別の問題に気づいたら、元の指摘とは分ける。
-  その問題にも同じ証明の要件を当て、L2 未満なら「未検証」と書く。
-  すでに書いた内容の言い換えを、新しい問題として数えない。
+- Separate facts from inferences. Mark inferences with "Inference:", and what would happen after a fix or in the future with "Future:".
+- Write "unproven" for claims you could not prove. Unproven is not evidence of being wrong, so do not delete them.
+  But do not raise the severity on the basis of unproven claims (except when all the conditions of "Important (harm unproven, execution environment)" below are met).
+- If you notice a different problem while checking, keep it apart from the original finding.
+  Apply the same proof requirements to that problem too, and write "unverified" if it is below L2.
+  Do not count a rewording of something already written as a new problem.
 
-## 正当な使い方（契約）
+## Legitimate usage (contract)
 
-到達性や重要度を判断するときの「正当な使い方」は、次のどれかに書かれている使い方とする。
+When judging reachability and severity, "legitimate usage" means usage written in one of the following.
 
-- API ドキュメント、docstring、型ヒント
-- tutorial、サンプル、テスト
+- API documentation, docstrings, type hints
+- tutorials, samples, tests
 
-契約の範囲内の値は、極端な値でも正当な入力とする。型ヒントや docstring が受け付ける型の値は、
-範囲の制限が書かれていない限り、その型の全範囲を受け付けるものとみなす。
+A value within the contract is a legitimate input, even when it is extreme. When a type hint or docstring accepts a type,
+it is taken to accept the full range of that type, unless a range limit is written.
 
-拡張点についても同じ。文書化された拡張点（継承用と書かれた基底クラス、フックなど）を使うのは正当な使い方。
-文書化されていない継承や上書きは、契約不明とする。
+The same goes for extension points. Using a documented extension point (a base class documented as meant for subclassing, a hook and the like) is legitimate usage.
+Undocumented subclassing or overriding is contract unknown.
 
-どこにも書かれていない使い方は「契約不明」とする。
-契約不明の場合は、正当とみなしたときと契約外とみなしたときの両方の重要度を書き、下の基準では Nit 以下に置く。
-理由として「契約次第で Important」と書く。
+Usage that is written nowhere is "contract unknown".
+For contract unknown, write the severity both if the usage is taken as legitimate and if it is taken as outside the contract, and place it at Nit or below under the criteria below.
+As the reason, write "Important depending on the contract".
 
-利用者向けの文書（API ドキュメント、docstring、型ヒント、tutorial）と、テストやコード中のコメントが食い違うときは、
-利用者向けの文書を優先する。食い違いそのものも指摘に書く。
+When user-facing documents (API documentation, docstrings, type hints, tutorials) disagree with tests or comments in the code,
+the user-facing documents take priority. Also write the disagreement itself into the finding.
 
 ## What Important means here
 
-重要度は、主張された影響ではなく、**証明された実害**で決める。
+Severity is decided by **proven real harm**, not by the claimed impact.
 
-- **Important**: 次のどれかを L3 で示せたもの。
-  - 既定・標準の使い方で、利用者に見える出力が静かに誤る、またはデータが失われる
-  - 正当だが特定の使い方で、利用者に見える出力が静かに誤る（「正当」は上の契約の定義に従う）
-  - 契約の範囲内の入力で、期待される動作（正しい結果、または通常の失敗の報告）の代わりに例外で止まる。
-    ただし、入力の誤りを知らせるために意図されたエラーは除く（下の Nit）
-  - 契約の範囲内の使い方で、失敗の説明やエラーメッセージが事実と違う内容を示す、
-    または内部の例外に置き換わって説明が失われる
-- **Important（実害未証明・実行環境）**: 実行環境の理由で L3 にできないが、上のどれかに当たる失敗が、
-  コードから決定的に読み取れる（L1）か、実行して事象を再現できた（L2）もの。
-  入力から失敗までの経路を `file:line` で示し、実行時の値や名前からの推測に頼らないこと。
-  指摘には「実害未証明（実行環境）」と明記する。
-- **Nit at most**: 次のどれか。
-  - 契約外の入力や、幾何的・物理的に満たせない設定でだけ起きる（契約の範囲内の値は、極端でもここに入れない）
-  - 入力の誤りを、意図された検証として明確なエラーで知らせる（例外の種類と文言が、どの入力がなぜ受け付けられないかを示す）
-  - 途中の値は異常だが、利用者に見える出力（上の定義）は変わらない
-  - 実害が未証明（上の「実行環境」の条件をすべて満たすものを除く）。実行して実害が見つからなかったもの（契約の範囲の中で起きる条件を探したうえで）も、ここに入る
-  - 契約不明の使い方でだけ起きる
-- 回避が容易かどうか（呼び出し方を変えれば避けられるか）は、重要度を下げる理由にしない。
-  利用者は、回避が必要なことに気づけないことがある。
-- Pre-existing の扱いは既定どおり。
+- **Important**: any of the following, shown at L3.
+  - With default or standard usage, user-visible output is silently wrong, or data is lost
+  - With legitimate but specific usage, user-visible output is silently wrong ("legitimate" follows the contract definition above)
+  - With input within the contract, it stops with an exception instead of the expected behavior (a correct result, or a normal failure report).
+    Errors meant to report an input mistake are excluded (Nit below)
+  - With usage within the contract, a failure explanation or error message shows something that is not true,
+    or the explanation is lost because an internal exception replaces it
+- **Important (harm unproven, execution environment)**: cannot reach L3 for execution-environment reasons, but a failure that matches one of the above
+  can be read deterministically from the code (L1), or the event was reproduced by running it (L2).
+  Show the path from the input to the failure with `file:line`, and do not rely on runtime values or guesses from names.
+  Write "harm unproven (execution environment)" clearly in the finding.
+- **Nit at most**: any of the following.
+  - Happens only with input outside the contract, or with settings that cannot be met geometrically or physically (values within the contract do not go here, even extreme ones)
+  - Reports an input mistake with a clear error as intended validation (the exception type and message show which input is rejected and why)
+  - An intermediate value is abnormal, but user-visible output (as defined above) does not change
+  - The real harm is unproven (except those that meet all the "execution environment" conditions above). Cases where you ran it and found no real harm (after searching for conditions within the contract under which it happens) also go here
+  - Happens only with usage whose contract is unknown
+- Whether a workaround is easy (whether calling it another way avoids the problem) is not a reason to lower the severity.
+  Users may not notice that they need a workaround.
+- Handle Pre-existing as by default.
