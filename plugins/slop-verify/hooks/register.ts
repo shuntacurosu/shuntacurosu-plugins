@@ -68,6 +68,10 @@ const agentRun = new Map<string, string>()
 let ticking = false
 const watched = new Map<string, { sessionId: string, beat: number | undefined, ticks: number }>()
 
+async function isOff($: any): Promise<boolean> {
+  return (await $.env.get('SLOP_VERIFY_OFF')) === '1' || (await $.env.get('SLOP_VERIFY_CHILD')) === '1'
+}
+
 async function allRuns($: any): Promise<Record<string, SubRun>> {
   return ((await $.store.get(SUB_KEY)) ?? {}) as Record<string, SubRun>
 }
@@ -336,8 +340,7 @@ function looksLikeBash(command: string): boolean {
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    if (!e.isInteractive) return started
-    if ((await $.env.get('SLOP_VERIFY_CHILD')) === '1') return started
+    if (!e.isInteractive || (await isOff($))) return started
     await registerVerifier($)
     $.clock.every(TICK_MS, () => { void beat($); void tick($) })
     await $.command.register({
@@ -349,6 +352,7 @@ export const register: Register = (on) => {
   })
 
   on('command.run', { command: 'slop-verify-findings' }, async ($, e) => {
+    if (await isOff($)) return { text: 'slop-verify is off (SLOP_VERIFY_OFF or SLOP_VERIFY_CHILD is set), so nothing was queued.' }
     const file = e.args.trim().replace(/^"(.*)"$/, '$1')
     if (!file) return { text: 'Usage: /slop-verify-findings <findings JSON file>' }
     let answer: string
@@ -435,8 +439,7 @@ export const register: Register = (on) => {
     if (!reviewers.has(e.agentId) || answer === undefined || e.status !== 'completed') return r
     reviewers.delete(e.agentId)
     answers.delete(e.agentId)
-    if ((await $.env.get('SLOP_VERIFY_OFF')) === '1') return r
-    if ((await $.env.get('SLOP_VERIFY_CHILD')) === '1') return r
+    if (await isOff($)) return r
     const findings = parseFindings(answer)
     if (findings.length === 0) return r
 
