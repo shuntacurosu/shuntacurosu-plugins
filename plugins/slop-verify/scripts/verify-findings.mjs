@@ -298,7 +298,9 @@ function sandboxText(sandbox, wt) {
   return [
     '- Run commands ' + tool + '. Commands run inside the Microsoft MXC sandbox.',
     '  - Each call starts in ' + wt + ' as the working folder. ' + (WIN ? 'Set-Location (cd)' : 'cd') + ' does not carry over to the next call.',
-    '  - You can write only inside ' + wt + '. There is no network. Outside the workspace you can read nothing except the allowed tools (the Python environment, Git, ' + (WIN ? 'PowerShell' : 'system commands') + ').',
+    '  - You can write only inside ' + wt + '. There is no network. ' + (WIN
+      ? 'Outside the workspace you can read the allowed tools (the Python environment, Git, PowerShell). The sandbox also leaves the system drive readable, because PowerShell needs it, but do not read other files there.'
+      : 'Outside the workspace you can read nothing except the allowed tools (the Python environment, Git, system commands).'),
     ...(WIN ? [
       '  - Git Bash (bash.exe, sh.exe) cannot start. You can use git only to read (log, show, diff, status, grep).',
     ] : [
