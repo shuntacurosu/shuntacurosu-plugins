@@ -41,6 +41,7 @@ function newRunId(now: number): string {
 
 const SUB_KEY = 'subagent-runs'
 const TICK_MS = 15_000
+const TAKEOVER_TICKS = 8
 const SUB_MAX_MS = 120 * 60 * 1000
 const STUCK_MS = 15 * 60 * 1000
 const SCOPE = 'What the last /code-review looked at (this commit is a copy of the working tree when the review ended)'
@@ -65,6 +66,7 @@ const GUIDE_GITBASH = 'Git Bash (bash.exe, sh.exe) and WSL cannot start inside t
 let verifierType: string | undefined
 const agentRun = new Map<string, string>()
 let ticking = false
+const watched = new Map<string, { sessionId: string, beat: number | undefined, ticks: number }>()
 
 async function allRuns($: any): Promise<Record<string, SubRun>> {
   return ((await $.store.get(SUB_KEY)) ?? {}) as Record<string, SubRun>
@@ -220,6 +222,33 @@ async function deliverRun($: any, run: SubRun) {
   $.ui.toast('slop-verify: delivered the verification result')
 }
 
+// Runs outside tick(), which can wait 10 minutes for prepare.
+async function beat($: any) {
+  try {
+    const sid: string = await $.session.id()
+    for (const run of Object.values(await allRuns($))) {
+      if (run.sessionId !== sid || run.phase === 'delivered') continue
+      await updateRun($, run.runId, r => (r?.sessionId === sid ? { ...r, beat: (r.beat ?? 0) + 1 } : undefined))
+    }
+  } catch (err) {
+    $.ui.log('slop-verify beat failed: ' + String(err), { to: 'debug' })
+  }
+}
+
+// Counts ticks, not time: after a sleep the clock jumps for a session that is still alive.
+function silentTicks(run: SubRun): number {
+  const last = watched.get(run.runId)
+  const ticks = last?.sessionId === run.sessionId && last.beat === run.beat ? last.ticks + 1 : 1
+  watched.set(run.runId, { sessionId: run.sessionId, beat: run.beat, ticks })
+  return ticks
+}
+
+async function takeOver($: any, seen: SubRun, sid: string): Promise<boolean> {
+  const run = await updateRun($, seen.runId, r =>
+    (r?.sessionId === seen.sessionId && r.beat === seen.beat ? { ...r, sessionId: sid } : undefined))
+  return run?.sessionId === sid
+}
+
 async function tick($: any) {
   if (ticking) return
   ticking = true
@@ -231,7 +260,7 @@ async function tick($: any) {
       if (run.phase === 'delivered') continue
       if (run.sessionId !== sid) {
         if (run.cwd !== cwd) continue
-        await updateRun($, run.runId, r => (r ? { ...r, sessionId: sid } : undefined))
+        if (silentTicks(run) < TAKEOVER_TICKS || !(await takeOver($, run, sid))) continue
         if (run.phase === 'queued' || run.phase === 'preparing') {
           await writeFallback($, run, 'the previous session ended before verification could start')
           await setPhase($, run.runId, 'finished')
@@ -310,7 +339,7 @@ export const register: Register = (on) => {
     if (!e.isInteractive) return started
     if ((await $.env.get('SLOP_VERIFY_CHILD')) === '1') return started
     await registerVerifier($)
-    $.clock.every(TICK_MS, () => { void tick($) })
+    $.clock.every(TICK_MS, () => { void beat($); void tick($) })
     await $.command.register({
       name: 'slop-verify-findings',
       description: 'slop-verify: send a findings JSON file to the verifier without going through /code-review',

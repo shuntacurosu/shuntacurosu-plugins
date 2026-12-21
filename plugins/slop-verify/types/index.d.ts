@@ -11,6 +11,8 @@ export type SubRun = {
   phase: 'queued' | 'preparing' | 'spawned' | 'reported' | 'finishing' | 'finished' | 'delivered'
   phaseAt: number
   createdAt: number
+  // Goes up on every tick of the owning session, so other sessions can tell that it is alive.
+  beat?: number
   agentId?: string
   worktree?: string
   commit?: string
