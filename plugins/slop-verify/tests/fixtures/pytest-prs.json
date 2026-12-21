@@ -1,0 +1,235 @@
+[
+  {
+    "source": {
+      "run": "20261219-134808-920c",
+      "id": 8,
+      "reviewed": "pytest PR #15607"
+    },
+    "section": "Proven Important (to fix)",
+    "finding": {
+      "id": 1,
+      "file": "src/_pytest/approx.py",
+      "line": 1134,
+      "summary": "Comparing Python ints that are outside the float range crashes with OverflowError instead of failing. `_is_nan` and `_is_inf` call `math.isnan`/`math.isinf`, which convert to float; this happens in `__eq__` (line 583) and in `__repr__` (line 525). `rel * abs_expected` at line 637 would overflow next as well. Decimal got the fix for this (#15005) but int did not. Fix: return False from `_is_nan`/`_is_inf` for `int`, and compute the relative tolerance without converting a huge int to float (for example with Fraction).",
+      "failure_scenario": "`10**400 + 1 == approx(10**400)` raises OverflowError 'int too large to convert to float', and so does `repr(approx(10**400))`. Comparing two large factorials that differ hits the same error.",
+      "severity": "important"
+    },
+    "verdict": {
+      "id": 1,
+      "origin": "review",
+      "location": "src/_pytest/approx.py:1134",
+      "event": "reproduced",
+      "harm": "yes",
+      "proof": "L3",
+      "env_blocked": false,
+      "contract_unknown": false,
+      "severity": "Important",
+      "reported_severity": "important",
+      "note": "10**400+1 == approx(10**400) and 200! comparisons raise OverflowError (583->1134) in pytest; after patching _is_nan/_is_inf, line 637 overflows next; int+Fraction control gives True/False; starts at 2**1024 and 171!"
+    }
+  },
+  {
+    "source": {
+      "run": "20261219-141021-a2db",
+      "id": 4,
+      "reviewed": "pytest PR #15571"
+    },
+    "section": "Proven Important (to fix)",
+    "finding": {
+      "id": 2,
+      "file": "src/_pytest/assertion/_compare_any.py",
+      "line": 64,
+      "summary": "Comparing two classes (not instances) where the left one is a dataclass or attrs class crashes the explanation. `isdatacls` (`dataclasses.is_dataclass`) and `isattrs` are also true for the class itself, and for any two classes `type(left) is type(right)` holds because both are `type`. `_compare_eq_cls` then calls `getattr(cls, field)` on class objects. Fix: add `not isinstance(left, type)` to the guard, or check `isdatacls(type(left))`/`isattrs(type(left))`. The drill-down hits the same crash when a field holds a class.",
+      "failure_scenario": "`assert A == B` (two dataclasses), `assert A == int`, or `W(kind=A) == W(kind=B)` gives \"representation of details failed: AttributeError: type object 'A' has no attribute 'x'\". In the nested case, this replaces the rest of the explanation.",
+      "severity": "important"
+    },
+    "verdict": {
+      "id": 2,
+      "origin": "review",
+      "location": "src/_pytest/assertion/_compare_any.py:64",
+      "event": "reproduced",
+      "harm": "yes",
+      "proof": "L3",
+      "env_blocked": false,
+      "contract_unknown": false,
+      "severity": "Important",
+      "reported_severity": "important",
+      "note": "A==B, A==int and attrs AA==int give 'AttributeError: type object has no attribute x ... faulty __repr__'. W(kind=A)==W(kind=B) loses the rest of the drill-down (n). p4 fixes it. 'Any two classes' is overbroad (metaclasses differ). Pre-existing."
+    }
+  },
+  {
+    "source": {
+      "run": "20261219-144438-03fa",
+      "id": 17,
+      "reviewed": "pytest PR #15468"
+    },
+    "section": "Proven Important (to fix)",
+    "finding": {
+      "id": 3,
+      "file": "src/_pytest/logging.py",
+      "line": 745,
+      "summary": "Loggers named in `--log-disable` stay disabled after the pytest session that disabled them ends. `_disable_loggers` sets `logger.disabled = True` on the process-global logger and nothing restores it in `pytest_unconfigure`. Fix: remember each logger's previous `disabled` value and restore it in `pytest_unconfigure`.",
+      "failure_scenario": "A plugin test suite runs `pytester.runpytest_inprocess('--log-disable=myplugin')`. After that inner run, the outer session's `logging.getLogger('myplugin')` is still disabled, so later outer tests that assert on 'myplugin' records via caplog fail depending on test order.",
+      "severity": "nit"
+    },
+    "verdict": {
+      "id": 3,
+      "origin": "review",
+      "location": "src/_pytest/logging.py:745",
+      "event": "reproduced",
+      "harm": "yes",
+      "proof": "L3",
+      "env_blocked": false,
+      "contract_unknown": false,
+      "severity": "Important",
+      "reported_severity": "nit",
+      "note": "check_17.py: pytester.runpytest_inprocess('--log-disable=myplugin') leaves logger disabled; later outer caplog test fails (order dependent; passes if run first); restore-in-unconfigure control passes; inprocess is pytester default"
+    }
+  },
+  {
+    "source": {
+      "run": "20261219-144438-03fa",
+      "id": 1,
+      "reviewed": "pytest PR #15468",
+      "fixedBy": "pytest PR #15238"
+    },
+    "section": "Proven Important (to fix)",
+    "finding": {
+      "id": 4,
+      "file": "src/_pytest/logging.py",
+      "line": 366,
+      "summary": "A test phase can crash at random with `RuntimeError: dictionary changed size during iteration`. `catching_logs.__enter__` loops over `root_logger.manager.loggerDict.values()` without logging's module lock, so another thread calling `logging.getLogger(<new name>)` mid-loop breaks it. When this happens the handler is already on the root logger and `__exit__` never runs, so a fresh handler (for example the one subtests.py creates per subtest) stays attached to root for the rest of the session. Fix: take a snapshot under the lock (`with logging._lock: loggers = list(loggerDict.values())`, or `logging._acquireLock()` on older Pythons) and loop over that copy.",
+      "failure_scenario": "The app under test has a background thread pool that lazily calls `logging.getLogger(f\"worker.{n}\")`. When that runs while pytest enters setup, call or teardown (2 handlers x 3 phases per test, plus each subtest), the loop raises RuntimeError. The test errors for a reason unrelated to the code, and an orphan LogCaptureHandler stays on root, collecting every later record.",
+      "severity": "important"
+    },
+    "verdict": {
+      "id": 4,
+      "origin": "review",
+      "location": "src/_pytest/logging.py:366",
+      "event": "reproduced",
+      "harm": "conditional",
+      "proof": "L3",
+      "env_blocked": false,
+      "contract_unknown": false,
+      "severity": "Important",
+      "reported_severity": "important",
+      "note": "check_1.py: 50k loggers + bg thread getLogger -> RuntimeError at :366, 4-5 failed + 12-15 errors per 300 tests; snapshot-under-logging._lock control 0; 5k loggers 0/600; subtest orphan handler confirmed (3 LCH on root, collects later records)"
+    }
+  },
+  {
+    "source": {
+      "run": "20261219-154821-610f",
+      "id": 1,
+      "reviewed": "pytest PR #15486"
+    },
+    "section": "Proven Important (to fix)",
+    "finding": {
+      "id": 5,
+      "file": "src/_pytest/approx.py",
+      "line": 507,
+      "summary": "Passing `rel=` raises TypeError for any container holding None or strings, although the docstring says non-numeric values fall back to strict equality. `ApproxScalar.__init__` requires `SupportsAbs` whenever rel is set, and containers build one ApproxScalar per element, including the None/str ones. Fix: skip the SupportsAbs check, or let non-numeric expected values ignore rel, when the scalar is built from a container element.",
+      "failure_scenario": "`[None, 1.0] == approx([None, 1.0], rel=1e-3)` and `{'a': None} == approx({'a': None}, rel=1e-3)` both raise `TypeError: expected value must support abs(...) when relative tolerance is used, got NoneType` (reproduced). Without rel they return True.",
+      "severity": "important"
+    },
+    "verdict": {
+      "id": 5,
+      "origin": "review",
+      "location": "src/_pytest/approx.py:507",
+      "event": "reproduced",
+      "harm": "yes",
+      "proof": "L3",
+      "env_blocked": false,
+      "contract_unknown": false,
+      "severity": "Important",
+      "reported_severity": "important",
+      "note": "With rel=, [None,1.0] and {'a':None} raise TypeError under pytest (out_baseline test_f01_*). The docstring (:879-891) says non-numeric values fall back to strict equality. Removing the SupportsAbs check restores True (out_patch01). Regression from c95e8a759; the pre_typing version returns True."
+    }
+  },
+  {
+    "source": {
+      "run": "20261219-154821-610f",
+      "id": 8,
+      "reviewed": "pytest PR #15486"
+    },
+    "section": "Important (harm unproven, execution environment; to fix; state that the harm is unproven)",
+    "finding": {
+      "id": 6,
+      "file": "src/_pytest/approx.py",
+      "line": 1040,
+      "summary": "`approx()` now fails at construction for 0-d tensors and arrays from libraries other than numpy and JAX, whenever an inexact float tolerance is passed. `_contains_decimal` iterates every object that is Sized and has `__getitem__`. It only sidesteps 0-d numpy (`.flat`) and JAX (`NotImplementedError`); torch and xarray 0-d objects raise TypeError on iteration. It also scans large numeric numpy arrays element by element in Python. Fix: use `_as_numpy_array` first and check `dtype == object` before iterating, and wrap the generic iteration in try/except TypeError.",
+      "failure_scenario": "`approx(torch.tensor(1.0), rel=1e-3)` raises `TypeError: iteration over a 0-d tensor` (simulated with a stand-in 0-d class). `approx(torch.tensor(1.0), rel=0.5)` works, because 0.5 is exact and skips the scan.",
+      "severity": "important"
+    },
+    "verdict": {
+      "id": 6,
+      "origin": "review",
+      "location": "src/_pytest/approx.py:1040",
+      "event": "reproduced",
+      "harm": "unproven",
+      "proof": "L2",
+      "env_blocked": true,
+      "contract_unknown": false,
+      "severity": "Important-env",
+      "reported_severity": "important",
+      "note": "A stand-in 0-d tensor (__len__/__iter__ raise TypeError, no .flat, has __array__) makes approx(t, rel=1e-3) raise 'iteration over a 0-d tensor' via :1008 -> :1033 -> :1040. Catching the TypeError fixes it (out_patch08), and pre_warn worked. torch and xarray are not installed. The element-by-element scan is real but costs only 0.18 s per 2e6 elements, against 6.4 s for the comparison itself."
+    }
+  },
+  {
+    "source": {
+      "run": "20261219-134808-920c",
+      "id": 16,
+      "reviewed": "pytest PR #15607"
+    },
+    "section": "Unproven or contract unknown (needs a human decision)",
+    "finding": {
+      "id": 7,
+      "file": "src/_pytest/approx.py",
+      "line": 472,
+      "summary": "`approx([...])` compares equal to unordered or wrongly shaped actual values. `ApproxSequenceLike.__eq__` checks only `len(actual)` and then zips over `actual`, so a set, a dict (its keys), a string, or a 2-D array whose rows each match the scalars all pass. `approx()` itself refuses unordered expected values (#9692), but the actual side is never checked. Fix: require `actual` to be sequence-like (and not a Mapping, set or str), and reject numpy arrays whose `ndim` is not 1.",
+      "failure_scenario": "`{1.0, 2.0} == approx([1.0, 2.0])`, `{\"a\": 1, \"b\": 2} == approx([\"a\", \"b\"])`, `\"ab\" == approx([\"a\", \"b\"])` and `np.array([[1.0, 1.0], [2.0, 2.0]]) == approx([1.0, 2.0])` all return True.",
+      "severity": "important"
+    },
+    "verdict": {
+      "id": 7,
+      "origin": "review",
+      "location": "src/_pytest/approx.py:472",
+      "event": "reproduced",
+      "harm": "conditional",
+      "proof": "L3",
+      "env_blocked": false,
+      "contract_unknown": true,
+      "severity": "Nit",
+      "reported_severity": "important",
+      "note": "set/dict/str/2-D actual vs approx(list) all return True (pytest passes); sets are documented as unsupported, and str/dict/2-D array actuals are not described; Important or Nit depending on the contract"
+    }
+  },
+  {
+    "source": {
+      "run": "20261219-134808-920c",
+      "id": 17,
+      "reviewed": "pytest PR #15607"
+    },
+    "section": "Nit (may be skipped)",
+    "finding": {
+      "id": 8,
+      "file": "src/_pytest/approx.py",
+      "line": 697,
+      "summary": "With `nan_ok=True`, a list or dict that holds both floats and timedeltas raises TypeError, even with a `rel` tolerance that works for both. `_approx_scalar` passes `nan_ok` to `ApproxTimedelta`, which rejects `nan_ok=True` outright, although a timedelta can never be NaN, so the flag is harmless for it. Fix: ignore `nan_ok` in `ApproxTimedelta` (or only reject it when `approx()` is called directly on a datetime or timedelta).",
+      "failure_scenario": "`[float('nan'), timedelta(seconds=100)] == approx([float('nan'), timedelta(seconds=100)], rel=0.05, nan_ok=True)` raises TypeError 'pytest.approx() does not support nan_ok for datetime/timedelta comparisons.'",
+      "severity": "important"
+    },
+    "verdict": {
+      "id": 8,
+      "origin": "review",
+      "location": "src/_pytest/approx.py:697",
+      "event": "reproduced",
+      "harm": "none",
+      "proof": "L3",
+      "env_blocked": false,
+      "contract_unknown": false,
+      "severity": "Nit",
+      "reported_severity": "important",
+      "note": "[nan, td] with nan_ok=True raises 'does not support nan_ok for datetime/timedelta comparisons'; this is the intended, tested validation (testing/python/approx.py:1590-1594) and the message is accurate"
+    }
+  }
+]

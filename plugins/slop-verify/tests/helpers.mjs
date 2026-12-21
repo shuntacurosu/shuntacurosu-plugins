@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPTS = fileURLToPath(new URL('../scripts/', import.meta.url));
+
+// Stands in for @microsoft/mxc-sdk. It records what it is asked to run and starts nothing: on Linux
+// the command line ends in `kill -KILL -1`, which outside a sandbox kills every process of the user.
+const STUB_SDK = `import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+export const getPlatformSupport = () => ({ isSupported: true, availableMethods: ['stub'] });
+export const getAvailableToolsPolicy = () => ({ readonlyPaths: [] });
+export const getTemporaryFilesPolicy = () => ({ readonlyPaths: [], readwritePaths: [os.tmpdir()] });
+export const createConfigFromPolicy = policy => ({ policy, process: {} });
+export function spawnSandboxFromConfig(config) {
+  fs.appendFileSync(new URL('configs.jsonl', import.meta.url), JSON.stringify(config) + '\\n');
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() {} });
+  setImmediate(() => { child.emit('exit', 0, null); child.emit('close', 0, null); });
+  return child;
+}
+`;
+
+function cli(script, args, input = '') {
+  const r = spawnSync(process.execPath, [path.join(SCRIPTS, script), ...args], { encoding: 'utf8', windowsHide: true, input });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+function sections(delivery) {
+  const found = {};
+  let items;
+  for (const line of delivery.split('\n')) {
+    if (line.startsWith('## ')) items = found[line.slice(3)] = {};
+    const item = /^- #(\S+) /.exec(line);
+    if (item) items[item[1]] = line;
+  }
+  return found;
+}
+
+export const verdict = (id, over = {}) => ({
+  id, origin: 'review', location: 'a.py:1', event: 'reproduced', harm: 'yes', proof: 'L3', env_blocked: false,
+  contract_unknown: false, severity: 'Important', reported_severity: 'important', note: 'check_1.py shows it', ...over,
+});
+
+export const finding = (id, over = {}) => ({ id, file: 'a.py', line: 1, summary: 'Finding ' + id + '.', severity: 'important', ...over });
+
+export function world(t) {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'slop-verify-test-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const repo = path.join(dir, 'repo');
+  const workRoot = path.join(dir, 'work');
+  const sdk = path.join(workRoot, 'mxc-sdk', 'node_modules', '@microsoft', 'mxc-sdk');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(path.join(sdk, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(sdk, 'package.json'), '{"name":"@microsoft/mxc-sdk","type":"module"}');
+  fs.writeFileSync(path.join(sdk, 'dist', 'index.js'), STUB_SDK);
+  fs.writeFileSync(path.join(repo, 'a.py'), 'x = 1\n');
+  for (const args of [['init', '-q'], ['add', '-A'],
+    ['-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'start']]) {
+    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, r.stderr);
+  }
+
+  return {
+    prepare(findings) {
+      const input = path.join(dir, 'input.txt');
+      fs.writeFileSync(input, typeof findings === 'string' ? findings : JSON.stringify(findings));
+      const run = cli('verify-findings.mjs', ['prepare', '--repo', repo, '--findings', input, '--scope', 'test', '--work-root', workRoot]);
+      return {
+        ...run,
+        findings: () => JSON.parse(fs.readFileSync(path.join(run.out, 'findings.json'), 'utf8')),
+        prompt: () => fs.readFileSync(path.join(run.out, 'prompt.md'), 'utf8'),
+        command(text) {
+          cli('sandbox-exec.mjs', ['--spec', path.join(run.out, 'sandbox.json'), '--log', path.join(run.out, 'raw', 'commands.jsonl')], text);
+          return JSON.parse(fs.readFileSync(path.join(sdk, 'dist', 'configs.jsonl'), 'utf8').trim().split('\n').pop());
+        },
+        finish(verdicts) {
+          fs.mkdirSync(path.join(run.worktree, 'slop-exp'), { recursive: true });
+          fs.writeFileSync(path.join(run.worktree, 'slop-exp', 'verdicts.json'), JSON.stringify(verdicts));
+          const done = cli('verify-findings.mjs', ['finish', '--out', run.out]);
+          return { ...done, sections: sections(fs.readFileSync(path.join(run.out, 'delivery.md'), 'utf8')) };
+        },
+      };
+    },
+  };
+}
