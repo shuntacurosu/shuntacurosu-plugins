@@ -151,6 +151,13 @@ test('findings from /code-review and from the command are queued for verificatio
   expect(Object.values(w.store.runs)).toMatchObject([{ phase: 'queued', count: 2 }, { phase: 'queued', count: 2 }])
 })
 
+test('the command accepts an object that holds the findings', async ($, on) => {
+  const w = world(on, { file: '{"findings": ' + FINDINGS + '}' })
+  await start($)
+  expect((await send($)).text).toContain('its 2 findings')
+  expect(Object.values(w.store.runs)).toMatchObject([{ phase: 'queued', count: 2 }])
+})
+
 for (const name of ['SLOP_VERIFY_OFF', 'SLOP_VERIFY_CHILD']) {
   test(name + '=1 registers nothing, queues nothing and leaves stored runs alone', async ($, on) => {
     const runs = [stored()]
