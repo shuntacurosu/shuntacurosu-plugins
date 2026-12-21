@@ -18,7 +18,6 @@ const PLATFORMS = {
     trialRun: false,
     timeoutSlackMs: 0,
     ui: { allowWindows: true },
-    tempPaths: m => m.getTemporaryFilesPolicy().readwritePaths,
     writeCommand(spec, id, command) {
       const ps1 = path.join(spec.cmdDir, id + '.ps1');
       const prelude = [
@@ -39,14 +38,12 @@ const PLATFORMS = {
     },
     killLeftovers: () => 0,
   },
-  // getTemporaryFilesPolicy() is the whole /tmp here, so it is left out and the sandbox gets its own
-  // empty tmpfs /tmp. MXC 0.8.0's timeout kills only the outer bwrap; the inner one (pid 1 of the
-  // sandbox) waits for every child, so the command would run on.
+  // MXC 0.8.0's timeout kills only the outer bwrap; the inner one (pid 1 of the sandbox) waits for
+  // every child, so the command would run on.
   linux: {
     envAllow: ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ'],
     trialRun: true,
     timeoutSlackMs: 5000,
-    tempPaths: () => [],
     writeCommand(spec, id, command, timeoutMs) {
       const sh = path.join(spec.cmdDir, id + '.sh');
       fs.writeFileSync(sh, 'cd -- ' + sq(spec.cwd) + ' || exit 125\n' + command.replace(/\r\n/g, '\n') + '\n');
@@ -163,7 +160,9 @@ async function main() {
     version: '0.8.0-alpha',
     filesystem: {
       readonlyPaths: [...tools.readonlyPaths, ...(spec.ro || [])],
-      readwritePaths: [...OS.tempPaths(m), ...(spec.rw || [])],
+      // Without getTemporaryFilesPolicy(), which grants the user's whole temp folder. MXC gives each
+      // sandbox a private one instead.
+      readwritePaths: spec.rw || [],
       deniedPaths: spec.deny || [],
     },
     timeoutMs: timeoutMs + OS.timeoutSlackMs,
