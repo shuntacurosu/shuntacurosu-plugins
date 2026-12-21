@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseFindings } from './parse-findings.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '..');
@@ -34,18 +35,9 @@ function git(cwd, args, opts = {}) {
   return r.stdout.trim();
 }
 
-function parseFindings(text) {
-  const tryParse = s => { try { return JSON.parse(s); } catch { return undefined; } };
-  let v = tryParse(text.trim());
-  if (v === undefined) {
-    const blocks = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g)]
-      .map(m => tryParse(m[1])).filter(x => x !== undefined);
-    v = blocks.find(b => Array.isArray(b) || Array.isArray(b && b.findings));
-  }
-  if (v && !Array.isArray(v) && Array.isArray(v.findings)) v = v.findings;
-  if (!Array.isArray(v)) throw new Error('no findings array in the --findings input');
-  const haveIds = v.every(f => Number.isInteger(f.id)) && new Set(v.map(f => f.id)).size === v.length;
-  return v.map((f, i) => haveIds ? f : { id: i + 1, ...f });
+function withIds(findings) {
+  const haveIds = findings.every(f => Number.isInteger(f.id)) && new Set(findings.map(f => f.id)).size === findings.length;
+  return haveIds ? findings : findings.map(({ id, ...f }, i) => ({ id: i + 1, ...f }));
 }
 
 function snapshotTree(repo) {
@@ -345,7 +337,9 @@ async function prepare(argv) {
       input = fs.readFileSync(0, 'utf8');
       fs.writeFileSync(path.join(out, 'input.txt'), input);
     } else input = fs.readFileSync(a.findings, 'utf8');
-    findings = parseFindings(input);
+    const parsed = parseFindings(input);
+    if (!parsed) throw new Error('no findings array in the --findings input');
+    findings = withIds(parsed);
     const reviewIds = findings.map(f => f.id);
     fs.writeFileSync(path.join(out, 'findings.json'), JSON.stringify(findings, null, 2) + '\n');
 

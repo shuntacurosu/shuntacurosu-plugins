@@ -1,4 +1,5 @@
 import type { Register } from 'claude-code'
+import { parseFindings } from '../scripts/parse-findings.mjs'
 import type { SubRun } from '../types'
 
 let subLeft = 0
@@ -9,21 +10,6 @@ function showStatus($: any) {
 const skillTexts = new Set<string>()
 const reviewers = new Set<string>()
 const answers = new Map<string, string>()
-
-function parseFindings(text: string): Array<Record<string, unknown>> {
-  const blocks = [...text.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```/g)]
-  for (const m of blocks) {
-    try {
-      const v = JSON.parse(m[1] ?? '')
-      if (Array.isArray(v)) return v
-    } catch {}
-  }
-  try {
-    const v = JSON.parse(text.trim())
-    if (Array.isArray(v)) return v
-  } catch {}
-  return []
-}
 
 function notice(findings: Array<Record<string, unknown>>, out: string): string {
   const by = (s: string) => findings.filter(f => f.severity === s).length
@@ -358,7 +344,7 @@ export const register: Register = (on) => {
     let answer: string
     try { answer = await $.fs.read(file) } catch (err) { return { text: 'Could not read the file: ' + String(err) } }
     const findings = parseFindings(answer)
-    if (findings.length === 0) return { text: 'No JSON array of findings found in: ' + file }
+    if (!findings?.length) return { text: 'No JSON array of findings found in: ' + file }
     const out = await queueRun($, answer, findings.length)
     subLeft += 1
     showStatus($)
@@ -441,7 +427,7 @@ export const register: Register = (on) => {
     answers.delete(e.agentId)
     if (await isOff($)) return r
     const findings = parseFindings(answer)
-    if (findings.length === 0) return r
+    if (!findings?.length) return r
 
     const out = await queueRun($, answer, findings.length)
     subLeft += 1
