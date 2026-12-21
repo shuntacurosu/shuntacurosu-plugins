@@ -35,9 +35,21 @@ The report has four sections.
 | Unproven or contract unknown | The documents do not settle whether the usage is legitimate. A person decides |
 | Nit | May be skipped |
 
-With `/slop-verify-findings <findings JSON>`, you can send findings you already have to the verifier without going through `/code-review`.
+With `/slop-verify-findings <findings JSON>`, you can send findings you already have to the verifier without going through `/code-review`. The file holds an array of findings or an object `{"findings": [...]}`, either as plain JSON or in a Markdown `json` code block. When the ids are missing, repeated or not whole numbers, the findings are numbered again from 1.
 
 The verification criteria are in [policy/REVIEW.md](policy/REVIEW.md).
+
+Before delivery, the checks compare each verdict with what the criteria require for its severity.
+
+| Severity | Required |
+|---|---|
+| Important | Proof L3, event reproduced, harm yes or conditional, contract known |
+| Important (harm unproven, execution environment) | Proof L1 or L2, harm unproven, blocked by the execution environment, contract known |
+| Nit | Nothing |
+
+A claim of L2 or L3 also needs at least one command that the sandbox recorded. A verdict that misses a requirement moves to "Unproven or contract unknown", and the report shows the severity it claimed. A new problem stays in its own section and shows the same remark.
+
+Each miss sets the status of the run to `invalid`, and the report says so. An id that is used twice and a missing location or basis do the same.
 
 ## Per-repository settings
 
@@ -66,7 +78,8 @@ The verifier's environment is set automatically from the repository being verifi
 
 - The verifier works inside a copy of the working tree. The copy includes uncommitted changes.
 - The verifier's commands run in PowerShell on Windows and in Bash on Linux, inside the MXC sandbox.
-  - It can write only inside the copy. On Linux, writes outside the copy (including `/tmp`) do not fail, and they vanish when the command ends.
+  - It can write only inside the copy and, on Windows, in a private temp folder that `TEMP` points to. On Linux, writes outside the copy (including `/tmp`) do not fail, and they vanish when the command ends.
+  - On Windows it can read the whole system drive (`C:`), because MXC grants that for `pwsh`. It cannot write there. The verifier is told not to read other files there, but the sandbox does not stop it.
   - There is no network.
   - Only allowed environment variables are passed in.
   - Past the timeout, the command is stopped together with the child processes it started.
@@ -93,6 +106,15 @@ The records of each verification stay in `runs/<id>/` in the plugin's data folde
 - Inside Docker, bubblewrap cannot create namespaces under the default seccomp. Pass `--security-opt seccomp=unconfined`, or a seccomp profile that allows `clone`, `unshare`, `mount`, `umount2` and `pivot_root`. A non-root user (`--user`) and `--init` are also recommended. The tested settings are in [notes/linux-sandbox in llm-slop-research](https://github.com/shuntacurosu/llm-slop-research/tree/main/notes/linux-sandbox).
 - The verifier can read the original repository's `.git`. It can see committed content and refs.
 - The cost is how much the whole session's cost grew during the verification. About 20 findings cost around 5 USD.
-- A verification that did not finish in the previous session is delivered as "unverified" when the next session starts. A verification that runs past 120 minutes is also delivered as "unverified" without waiting for its result.
+- When the session that started a verification ends, another session in the same folder delivers the findings as "unverified". It first waits about 2 minutes for a sign of life from the first session, so a verification that is still running is left alone. A verification that runs past 120 minutes is also delivered as "unverified" without waiting for its result.
+
+## Run the tests
+
+Run both commands in the root of this repository. The second one needs Node.js 22. Both use a stand-in for the sandbox, so they install nothing and start no verifier.
+
+```
+claude plugin test plugins/slop-verify
+node --test "plugins/slop-verify/tests/*.test.mjs"
+```
 
 This plugin was built in experiments E5 and E8 of [llm-slop-research](https://github.com/shuntacurosu/llm-slop-research).
