@@ -1,0 +1,128 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const TICK = 15_000
+const HOUR = 3_600_000
+
+function stored(over: any = {}) {
+  return { runId: 'r1', out: 'D:/out/r1', workRoot: 'D:/w', cwd: 'D:/repo', sessionId: 'other', count: 1,
+    phase: 'spawned', phaseAt: 0, createdAt: 0, spawnedAt: 0, ...over }
+}
+
+// This session is 'me'. $.store is one file that other sessions write too, so the test holds it
+// and writes to it as they do.
+function world(on: any, { runs = [], env = {}, process }: { runs?: any[], env?: Record<string, string>, process?: (argv: string[], clock: any) => any } = {}) {
+  const clock = mock.clock(on, { now: 10 * HOUR })
+  mock.env(on, { OS: 'Windows_NT', ...env })
+  const seen = { finished: [] as string[], delivered: [] as string[], registered: [] as string[], timers: 0 }
+  const store = { runs: Object.fromEntries(runs.map(r => [r.runId, r])) as Record<string, any>, version: 1, beforeSet: undefined as undefined | (() => void) }
+  const change = (runId: string, over: any) => {
+    store.runs = { ...store.runs, [runId]: { ...store.runs[runId], ...over } }
+    store.version++
+  }
+  on('store.get', () => ({ value: store.runs, version: store.version }))
+  on('store.set', (_: any, e: any) => {
+    const before = store.beforeSet
+    store.beforeSet = undefined
+    before?.()
+    if (e.ifVersion !== undefined && e.ifVersion !== store.version) return { value: { isSet: false, version: store.version } }
+    store.runs = e.value
+    store.version++
+    return { value: { isSet: true, version: store.version } }
+  })
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'me' }))
+  on('session.cwd', () => ({ value: 'D:/repo' }))
+  on('session.usage', () => ({ value: {} }))
+  on('agent.register', (_: any, e: any) => { seen.registered.push(e.name); return { value: { agent: 'slop-verify:' + e.name } } })
+  on('command.register', (_: any, e: any) => { seen.registered.push('/' + e.name); return { value: { command: e.name } } })
+  on('agent.spawn', () => ({ model: 'opus', agentId: 'verifier-1' }))
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.log', (_: any, e: any) => { throw new Error(e.text) })
+  on('fs.read', () => ({ value: 'the report' }))
+  on('fs.write', () => ({ value: undefined }))
+  on('process.run', async (_: any, e: any) => {
+    if (e.argv[2] === 'finish') seen.finished.push(e.argv[e.argv.indexOf('--agent-status') + 1])
+    const out = (await process?.(e.argv, clock)) ?? { status: 'ok' }
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
+  })
+  on('prompt.submit', (_: any, e: any) => { seen.delivered.push(e.text); return { text: e.text } })
+  const ticks = async (n: number, before?: () => void) => {
+    for (let i = 0; i < n; i++) { before?.(); await clock.advance(TICK) }
+  }
+  return { store, change, seen, ticks, clock }
+}
+
+const start = ($: any) => $.session.start({ cwd: 'D:/repo', surface: 'terminal', isInteractive: true })
+
+test('a run that another live session owns is left alone', async ($, on) => {
+  const w = world(on, { runs: [stored({ beat: 1 })] })
+  await start($)
+  await w.ticks(40, () => w.change('r1', { beat: w.store.runs.r1.beat + 1 }))
+  expect(w.store.runs.r1).toMatchObject({ sessionId: 'other', phase: 'spawned' })
+  expect(w.seen.finished).toEqual([])
+  expect(w.seen.delivered).toEqual([])
+})
+
+for (const [name, beat] of [['with a beat', { beat: 7 }], ['written by the old version, without a beat', {}]] as const) {
+  test('a run whose session is gone is taken over after 8 ticks and delivered (' + name + ')', async ($, on) => {
+    const w = world(on, { runs: [stored(beat)] })
+    await start($)
+    await w.ticks(7)
+    expect(w.store.runs.r1).toMatchObject({ sessionId: 'other', phase: 'spawned' })
+    expect(w.seen.finished).toEqual([])
+    await w.ticks(2)
+    expect(w.seen.finished).toEqual(['stopped'])
+    expect(w.seen.delivered).toEqual(['the report'])
+    expect(w.store.runs.r1).toMatchObject({ sessionId: 'me', phase: 'delivered' })
+  })
+}
+
+test('one beat starts the count again', async ($, on) => {
+  const w = world(on, { runs: [stored({ beat: 1 })] })
+  await start($)
+  await w.ticks(7)
+  w.change('r1', { beat: 2 })
+  await w.ticks(7)
+  expect(w.store.runs.r1.sessionId).toBe('other')
+  await w.ticks(1)
+  expect(w.store.runs.r1.sessionId).toBe('me')
+})
+
+for (const [name, write] of [
+  ['its owner beats', { beat: 2 }],
+  ['another session takes it over', { sessionId: 'third' }],
+] as const) {
+  test('a takeover is given up, and the count starts again, when ' + name + ' at the last moment', async ($, on) => {
+    const w = world(on, { runs: [stored({ beat: 1 })] })
+    await start($)
+    await w.ticks(7)
+    w.store.beforeSet = () => w.change('r1', write)
+    await w.ticks(8)
+    expect(w.store.runs.r1).toMatchObject({ sessionId: 'other', phase: 'spawned', ...write })
+    expect(w.seen.finished).toEqual([])
+    expect(w.seen.delivered).toEqual([])
+  })
+}
+
+test('the owner beats on every tick until delivery, also while prepare is still running', async ($, on) => {
+  const w = world(on, {
+    runs: [stored({ sessionId: 'me', phase: 'queued' }), stored({ runId: 'r2', sessionId: 'me', phase: 'delivered', beat: 5 })],
+    process: async (argv, clock) => {
+      if (argv[2] !== 'prepare') return undefined
+      await clock.sleep(20 * TICK)
+      return { status: 'prepared', worktree: 'D:/w/r1', commit: 'c', sandbox: { available: true } }
+    },
+  })
+  await start($)
+  const beats: number[] = []
+  const phases = new Set<string>()
+  for (let i = 0; i < 25; i++) {
+    await w.ticks(1)
+    beats.push(w.store.runs.r1.beat)
+    phases.add(w.store.runs.r1.phase)
+  }
+  expect(beats).toEqual(beats.map((_, i) => beats[0]! + i))
+  expect([...phases]).toEqual(['preparing', 'spawned'])
+  expect(w.store.runs.r2.beat).toBe(5)
+})
