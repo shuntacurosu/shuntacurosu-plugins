@@ -120,20 +120,44 @@ function newRunId() {
     + '-' + Math.random().toString(16).slice(2, 6);
 }
 
-function validateVerdicts(v, reviewIds) {
+// What each severity needs, from policy/REVIEW.md.
+const SEVERITY_NEEDS = {
+  Important: { proof: ['L3'], event: ['reproduced'], harm: ['yes', 'conditional'], contract_unknown: [false] },
+  'Important-env': { proof: ['L1', 'L2'], harm: ['unproven'], env_blocked: [true], contract_unknown: [false] },
+  Nit: {},
+};
+
+function severityProblem(v, noCommands) {
+  if (!Object.hasOwn(SEVERITY_NEEDS, v.severity)) {
+    return 'severity=' + JSON.stringify(v.severity) + ' is not one of ' + Object.keys(SEVERITY_NEEDS).join(', ');
+  }
+  const missed = Object.entries(SEVERITY_NEEDS[v.severity]).filter(([k, allowed]) => !allowed.includes(v[k]))
+    .map(([k]) => k + '=' + JSON.stringify(v[k]));
+  if (noCommands && ['L2', 'L3'].includes(v.proof)) missed.push('proof=' + JSON.stringify(v.proof) + ' but no command was run');
+  return missed.length ? 'reported as ' + v.severity + ', but the proof does not support it: ' + missed.join(', ') : '';
+}
+
+function validateVerdicts(v, reviewIds, noCommands) {
   const problems = [];
   if (!Array.isArray(v)) return { problems: ['verdicts is not an array'], missing: reviewIds };
   const enums = {
     origin: ['review', 'new'], event: ['reproduced', 'not_reproduced', 'unproven'],
     harm: ['yes', 'conditional', 'none', 'unproven'], proof: ['L0', 'L1', 'L2', 'L3'],
-    severity: ['Important', 'Important-env', 'Nit'],
   };
+  const seen = new Set();
   for (const x of v) {
+    if (seen.has(x.id)) problems.push('id ' + x.id + ': used more than once');
+    seen.add(x.id);
     for (const [k, allowed] of Object.entries(enums)) {
       if (!allowed.includes(x[k])) problems.push('id ' + x.id + ': ' + k + '=' + JSON.stringify(x[k]));
     }
     if (typeof x.env_blocked !== 'boolean') problems.push('id ' + x.id + ': env_blocked=' + JSON.stringify(x.env_blocked));
     if (typeof x.contract_unknown !== 'boolean') problems.push('id ' + x.id + ': contract_unknown=' + JSON.stringify(x.contract_unknown));
+    for (const k of ['location', 'note']) {
+      if (typeof x[k] !== 'string' || !x[k].trim()) problems.push('id ' + x.id + ': ' + k + '=' + JSON.stringify(x[k]));
+    }
+    const p = severityProblem(x, noCommands);
+    if (p) problems.push('id ' + x.id + ': ' + p);
   }
   const got = new Set(v.filter(x => x.origin === 'review').map(x => x.id));
   const missing = reviewIds.filter(i => !got.has(i));
@@ -160,6 +184,7 @@ function composeDelivery(run, findings, verdicts) {
       '"Nit" may be skipped. Its basis can serve as the reason for skipping (Review notes).', '');
     const byId = new Map(findings.map(f => [f.id, f]));
     const open = v => v.event === 'unproven' || v.harm === 'unproven' || v.contract_unknown === true;
+    const problem = v => severityProblem(v, run.checks.noCommands);
     const sec = (title, list) => {
       if (!list.length) return;
       L.push('## ' + title);
@@ -167,6 +192,7 @@ function composeDelivery(run, findings, verdicts) {
         const f = byId.get(v.id);
         const tags = [v.proof, 'event: ' + v.event, 'harm: ' + v.harm];
         if (v.contract_unknown) tags.push('contract unknown');
+        if (problem(v)) tags.push(problem(v));
         if (v.origin === 'new') tags.push('severity: ' + v.severity + (open(v) && v.severity === 'Nit' ? ' (unproven or contract unknown)' : ''));
         L.push('- #' + v.id + ' ' + v.location + ' (' + tags.join(', ') + ')' + (f ? ' — ' + firstSentence(f.summary) : ''));
         L.push('  Basis: ' + v.note);
@@ -174,10 +200,10 @@ function composeDelivery(run, findings, verdicts) {
       L.push('');
     };
     const rv = verdicts.filter(v => v.origin !== 'new');
-    sec('Proven Important (to fix)', rv.filter(v => v.severity === 'Important'));
-    sec('Important (harm unproven, execution environment; to fix; state that the harm is unproven)', rv.filter(v => v.severity === 'Important-env'));
-    sec('Unproven or contract unknown (needs a human decision)', rv.filter(v => v.severity === 'Nit' && open(v)));
-    sec('Nit (may be skipped)', rv.filter(v => v.severity === 'Nit' && !open(v)));
+    sec('Proven Important (to fix)', rv.filter(v => v.severity === 'Important' && !problem(v)));
+    sec('Important (harm unproven, execution environment; to fix; state that the harm is unproven)', rv.filter(v => v.severity === 'Important-env' && !problem(v)));
+    sec('Unproven or contract unknown (needs a human decision)', rv.filter(v => problem(v) || (v.severity === 'Nit' && open(v))));
+    sec('Nit (may be skipped)', rv.filter(v => v.severity === 'Nit' && !problem(v) && !open(v)));
     sec('Other problems found during verification', verdicts.filter(v => v.origin === 'new'));
   } else {
     L.push('[slop-verify] Verification of the ' + findings.length + ' findings from the last /code-review did not finish (status: ' + run.status
@@ -424,11 +450,13 @@ async function finish(argv) {
     }
     try { verdicts = JSON.parse(fs.readFileSync(path.join(out, 'verdicts.json'), 'utf8')); }
     catch { verdicts = verdictsFromText(run.finalText || ''); if (verdicts) run.checks.verdictsFrom = 'final answer'; }
-    const v = validateVerdicts(verdicts, reviewIds);
+    const sandboxed = !!(run.sandbox && run.sandbox.available);
+    // sandbox-exec.mjs adds one line to this log per command.
+    run.checks.noCommands = sandboxed && !fs.existsSync(path.join(out, 'raw', 'commands.jsonl'));
+    const v = validateVerdicts(verdicts, reviewIds, run.checks.noCommands);
     run.checks.verdictProblems = v.problems;
     run.checks.missingIds = v.missing;
 
-    const sandboxed = !!(run.sandbox && run.sandbox.available);
     let originalOk = true;
     if (run.original && run.original.before) {
       const c = compareOriginal(run.repo, run.original.before);
