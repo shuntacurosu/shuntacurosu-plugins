@@ -10,7 +10,7 @@ function stored(over: any = {}) {
 
 // This session is 'me'. $.store is one file that other sessions write too, so the test holds it
 // and writes to it as they do.
-function world(on: any, { runs = [], env = {}, process }: { runs?: any[], env?: Record<string, string>, process?: (argv: string[], clock: any) => any } = {}) {
+function world(on: any, { runs = [], env = {}, file = 'the report', process }: { runs?: any[], env?: Record<string, string>, file?: string, process?: (argv: string[], clock: any) => any } = {}) {
   const clock = mock.clock(on, { now: 10 * HOUR })
   mock.env(on, { OS: 'Windows_NT', ...env })
   const seen = { finished: [] as string[], delivered: [] as string[], registered: [] as string[], timers: 0 }
@@ -35,12 +35,17 @@ function world(on: any, { runs = [], env = {}, process }: { runs?: any[], env?: 
   on('session.usage', () => ({ value: {} }))
   on('agent.register', (_: any, e: any) => { seen.registered.push(e.name); return { value: { agent: 'slop-verify:' + e.name } } })
   on('command.register', (_: any, e: any) => { seen.registered.push('/' + e.name); return { value: { command: e.name } } })
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  on('agent.report', (_: any, e: any) => ({ text: e.text }))
   on('agent.spawn', () => ({ model: 'opus', agentId: 'verifier-1' }))
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.log', (_: any, e: any) => { throw new Error(e.text) })
-  on('fs.read', () => ({ value: 'the report' }))
+  on('fs.read', () => ({ value: file }))
   on('fs.write', () => ({ value: undefined }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: 'D:/w' } }))
   on('process.run', async (_: any, e: any) => {
     if (e.argv[2] === 'finish') seen.finished.push(e.argv[e.argv.indexOf('--agent-status') + 1])
     const out = (await process?.(e.argv, clock)) ?? { status: 'ok' }
@@ -54,6 +59,14 @@ function world(on: any, { runs = [], env = {}, process }: { runs?: any[], env?: 
 }
 
 const start = ($: any) => $.session.start({ cwd: 'D:/repo', surface: 'terminal', isInteractive: true })
+const send = ($: any) => $.command.run({ command: 'slop-verify-findings', args: 'D:/findings.json', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+
+async function review($: any, answer: string) {
+  await $.skill.prompt({ skill: 'code-review', text: 'Review the diff.' })
+  await $.turn.start({ agentId: 'reviewer-1', turnId: 't1', text: 'Review the diff.' })
+  await $.turn.complete({ agentId: 'reviewer-1', turnId: 't1', answer, reason: 'answer', durationMs: 1 })
+  return $.agent.report({ agentId: 'reviewer-1', subagentType: 'fork', provider: { kind: 'engine' }, status: 'completed', text: answer })
+}
 
 test('a run that another live session owns is left alone', async ($, on) => {
   const w = world(on, { runs: [stored({ beat: 1 })] })
@@ -126,3 +139,27 @@ test('the owner beats on every tick until delivery, also while prepare is still 
   expect([...phases]).toEqual(['preparing', 'spawned'])
   expect(w.store.runs.r2.beat).toBe(5)
 })
+
+const FINDINGS = JSON.stringify([{ id: 1, summary: 'One.', severity: 'important' }, { id: 2, summary: 'Two.', severity: 'nit' }])
+
+test('findings from /code-review and from the command are queued for verification', async ($, on) => {
+  const w = world(on, { file: FINDINGS })
+  await start($)
+  expect(w.seen.registered).toEqual(['verifier', '/slop-verify-findings'])
+  expect((await review($, 'Done.\n```json\n' + FINDINGS + '\n```')).text).toContain('its 2 findings')
+  expect((await send($)).text).toContain('its 2 findings')
+  expect(Object.values(w.store.runs)).toMatchObject([{ phase: 'queued', count: 2 }, { phase: 'queued', count: 2 }])
+})
+
+for (const name of ['SLOP_VERIFY_OFF', 'SLOP_VERIFY_CHILD']) {
+  test(name + '=1 registers nothing, queues nothing and leaves stored runs alone', async ($, on) => {
+    const runs = [stored()]
+    const w = world(on, { runs, file: FINDINGS, env: { [name]: '1' } })
+    await start($)
+    expect(w.seen.registered).toEqual([])
+    expect((await review($, FINDINGS)).text).toBe(FINDINGS)
+    expect((await send($)).text).toContain('off')
+    await w.ticks(20)
+    expect(Object.values(w.store.runs)).toEqual(runs)
+  })
+}
