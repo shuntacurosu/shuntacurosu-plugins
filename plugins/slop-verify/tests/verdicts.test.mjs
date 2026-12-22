@@ -22,7 +22,7 @@ test('findings that pytest fixed arrive as proven, next to an environment, a con
   const cases = JSON.parse(fs.readFileSync(new URL('fixtures/pytest-prs.json', import.meta.url), 'utf8'));
   const run = world(t).prepare(cases.map(c => c.finding));
   run.command('python check_1.py');
-  const done = run.finish(cases.map(c => c.verdict));
+  const done = run.finish(cases.map(c => ({ ...c.verdict, repro: 'python slop-exp/repro.py', control: 'slop-exp/control' })));
   assert.equal(done.status, 'ok', JSON.stringify(done.checks));
   const expected = {};
   for (const c of cases) (expected[c.section] ??= []).push(c.verdict.id);

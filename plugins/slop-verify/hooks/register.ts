@@ -14,7 +14,7 @@ const answers = new Map<string, string>()
 function notice(findings: Array<Record<string, unknown>>, out: string): string {
   const by = (s: string) => findings.filter(f => f.severity === s).length
   return [
-    `[slop-verify] /code-review is done. A verifier that can run code is checking its ${findings.length} findings (important ${by('important')}, nit ${by('nit')}, pre_existing ${by('pre_existing')}) for event and harm (about 20 minutes).`,
+    `[slop-verify] /code-review is done. A verifier that can run code is checking its ${findings.length} findings (important ${by('important')}, nit ${by('nit')}, pre_existing ${by('pre_existing')}) for event and harm (often 15 to 55 minutes).`,
     'The verified report arrives in a new message as soon as it is done. Until then, do not start acting on the findings of this review.',
     `Verification record: ${out}`,
   ].join('\n')
@@ -192,8 +192,13 @@ async function finishRun($: any, run: SubRun, status: 'completed' | 'failed' | '
   const argv = ['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out, '--agent-status', status,
     ...(cost !== undefined ? ['--cost-usd', cost.toFixed(4)] : []), ...(reason ? ['--reason', reason] : [])]
   try {
-    const r = await $.process.run(argv, { cwd: run.cwd, timeoutMs: 5 * 60_000 })
-    if (!lastJson(r.stdout)) await writeFallback($, run, 'the checks failed (exit ' + r.exitCode + ')')
+    for (;;) {
+      const r = await $.process.run(argv, { cwd: run.cwd, timeoutMs: 10 * 60_000 })
+      const done = lastJson(r.stdout)
+      if (!done) await writeFallback($, run, 'the checks failed (exit ' + r.exitCode + ')')
+      if (done?.status !== 'rerunning') break
+      await setPhase($, run.runId, 'finishing')
+    }
   } catch (err) {
     await writeFallback($, run, 'the checks failed: ' + String(err))
   }

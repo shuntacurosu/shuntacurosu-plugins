@@ -24,13 +24,13 @@ On the first verification, `@microsoft/mxc-sdk` is installed with `npm install` 
 
 1. Run `/code-review` in an interactive session.
 2. When the review ends, a notice that the findings are being verified arrives instead of the findings.
-3. When the verification ends, the report arrives in a new message. Verification takes about 20 to 40 minutes.
+3. When the verification ends, the report arrives in a new message. Verification of about 20 findings takes about 15 to 55 minutes.
 
 The report has four sections.
 
 | Section | Meaning |
 |---|---|
-| Proven Important | Real harm that users can see, reproduced through the public API. To fix |
+| Proven Important | Real harm that users can see, reproduced through the public API and confirmed by a second run without the verifier. To fix |
 | Important (harm unproven, execution environment) | Cannot be reproduced for execution-environment reasons, but the code determines the failure |
 | Unproven or contract unknown | The documents do not settle whether the usage is legitimate. A person decides |
 | Nit | May be skipped |
@@ -47,9 +47,16 @@ Before delivery, the checks compare each verdict with what the criteria require 
 | Important (harm unproven, execution environment) | Proof L1 or L2, harm unproven, blocked by the execution environment, contract known |
 | Nit | Nothing |
 
+For each Important finding, the verifier also leaves a repro command and a control. The control is a copy of the source files without the cause of the problem. After the verifier ends, a script runs the repro twice in the sandbox.
+
+1. On the reviewed code, the repro must fail.
+2. With the control copied over the reviewed code, the same repro must pass.
+
+If both hold, the report says "re-run confirmed". If not, the finding moves to "Unproven or contract unknown" with the reason, and the status of the run stays `ok`. One run of a repro may take 120 seconds. After 20 minutes in total, the remaining proofs count as not confirmed. The script cannot judge whether a repro checks the right thing. It only shows that the control makes the difference.
+
 A claim of L2 or L3 also needs at least one command that the sandbox recorded. A verdict that misses a requirement moves to "Unproven or contract unknown", and the report shows the severity it claimed. A new problem stays in its own section and shows the same remark.
 
-Each miss sets the status of the run to `invalid`, and the report says so. An id that is used twice and a missing location or basis do the same.
+A verdict that misses a requirement in the table or has no recorded command sets the status of the run to `invalid`, and the report says so. An id that is used twice and a missing location or basis do the same.
 
 ## Per-repository settings
 
@@ -97,13 +104,14 @@ The records of each verification stay in `runs/<id>/` in the plugin's data folde
 | `delivery.md` | The text delivered to the session |
 | `report.md`, `verdicts.json` | The verifier's report and the verdict for each finding |
 | `work/` | Scripts and outputs the verifier wrote |
+| `raw/reruns.jsonl` | The commands of the second runs. Their results are in `reruns` in `run.json` |
 | `run.json` | Commit, criteria version, cost, time, check results, status (`ok`, `invalid`, `failed`) |
 
 ## Good to know
 
 - It works only in interactive sessions. It does not work with `claude -p`.
 - The MXC sandbox works on Windows and Linux. On macOS the verifier uses Bash without a sandbox (not tested on macOS). The checks find writes by comparing before and after.
-- On Linux, when the sandbox cannot be used (no bubblewrap, namespaces cannot be created and so on), it also runs without a sandbox. The first line of the report says "sandbox: none", and the reason is in `sandbox.reason` in `run.json`.
+- On Linux, when the sandbox cannot be used (no bubblewrap, namespaces cannot be created and so on), it also runs without a sandbox. Without a sandbox, the proofs are not run again. The first line of the report says "sandbox: none", and the reason is in `sandbox.reason` in `run.json`.
 - Inside Docker, bubblewrap cannot create namespaces under the default seccomp. Pass `--security-opt seccomp=unconfined`, or a seccomp profile that allows `clone`, `unshare`, `mount`, `umount2` and `pivot_root`. A non-root user (`--user`) and `--init` are also recommended. The tested settings are in [notes/linux-sandbox in llm-slop-research](https://github.com/shuntacurosu/llm-slop-research/tree/main/notes/linux-sandbox).
 - The verifier can read the original repository's `.git`. It can see committed content and refs.
 - The cost is how much the whole session's cost grew during the verification. About 20 findings cost around 5 USD.

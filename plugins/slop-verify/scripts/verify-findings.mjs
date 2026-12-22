@@ -157,6 +157,79 @@ function validateVerdicts(v, reviewIds, noCommands) {
   return { problems, missing };
 }
 
+const COMMAND_MS = 120_000;
+// The mod can wait 10 minutes for one call of finish, and one proof can take over 4.
+const RERUN_CALL_MS = 5 * 60_000;
+const RERUN_TOTAL_MS = 20 * 60_000;
+
+function runInSandbox(out, command) {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--spec', path.join(out, 'sandbox.json'),
+    '--timeout-ms', String(COMMAND_MS), '--log', path.join(out, 'raw', 'reruns.jsonl')], { windowsHide: true, encoding: 'utf8', maxBuffer: 1 << 28, input: command });
+  const line = (r.stdout || '').trim().split('\n').filter(l => l.startsWith('{')).pop();
+  const res = line ? JSON.parse(line) : { unavailable: (r.stderr || '').slice(-300) };
+  if (res.unavailable !== undefined) throw new Error('the sandbox did not run the repro: ' + res.unavailable);
+  return { code: res.code, timedOut: res.timedOut, ms: res.ms, tail: (res.stdout + '\n' + res.stderr).trim().slice(-1500) };
+}
+
+// A link could lead the copy below out of the workspace.
+function isPlainFile(root, rel) {
+  try {
+    const real = fs.realpathSync.native(path.join(root, rel));
+    return fs.statSync(real).isFile() && path.relative(real, path.join(fs.realpathSync.native(root), rel)) === '';
+  } catch { return false; }
+}
+
+function changedInControl(wt, dir) {
+  const rel = path.relative(path.join(wt, 'slop-exp'), dir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return [];
+  return git(wt, ['ls-files', '-z']).split('\0').filter(f => f && isPlainFile(dir, f) && isPlainFile(wt, f)
+    && !fs.readFileSync(path.join(dir, f)).equals(fs.readFileSync(path.join(wt, f))));
+}
+
+// The same command runs twice, so only the control can explain a different result.
+function rerunProof(out, wt, v) {
+  const isText = s => typeof s === 'string' && s.trim() !== '';
+  const result = { confirmed: false, runs: [] };
+  const no = why => ({ ...result, why });
+  if (!isText(v.repro)) return no('the verifier gave no repro command');
+  if (!isText(v.control)) return no('the verifier gave no control');
+  const dir = path.resolve(wt, v.control);
+  const late = 'the repro did not finish within ' + COMMAND_MS / 1000 + ' seconds';
+  try {
+    const plain = runInSandbox(out, v.repro);
+    result.runs.push(plain);
+    if (plain.timedOut) return no(late);
+    if (plain.code === 0) return no('the repro passes on the reviewed code');
+    // Checked only now, because the repro could have put links in place.
+    result.control = changedInControl(wt, dir);
+    if (!result.control.length) return no('the control has no changed copy of a tracked file');
+    for (const f of result.control) fs.copyFileSync(path.join(dir, f), path.join(wt, f));
+    const fixed = runInSandbox(out, v.repro);
+    result.runs.push(fixed);
+    if (fixed.timedOut) return no(late + ' with the control');
+    if (fixed.code !== 0) return no('the repro still fails with the control (exit code ' + fixed.code + ')');
+    return { ...result, confirmed: true };
+  } catch (e) {
+    return no(String(e && e.message || e));
+  } finally {
+    git(wt, ['checkout', '-q', '--', '.']);
+  }
+}
+
+// Returns true while proofs are left, so that the caller can call finish again.
+function rerunProofs(run, out, verdicts, blocked, callMs) {
+  run.rerunStartedAt ||= Date.now();
+  const left = verdicts.filter(v => v.severity === 'Important' && !severityProblem(v, run.checks.noCommands) && !run.reruns[v.id]);
+  const start = Date.now();
+  if (left.length && !blocked) git(run.worktree, ['checkout', '-q', '--', '.']);
+  for (const [i, v] of left.entries()) {
+    if (i > 0 && Date.now() - start >= callMs) return true;
+    const why = blocked || (Date.now() - run.rerunStartedAt > RERUN_TOTAL_MS && 'the time limit of ' + RERUN_TOTAL_MS / 60_000 + ' minutes was reached before its turn');
+    run.reruns[v.id] = why ? { confirmed: false, why } : rerunProof(out, run.worktree, v);
+  }
+  return false;
+}
+
 const firstSentence = s => String(s || '').split(/(?<=[.。])\s/)[0].slice(0, 300);
 
 function composeDelivery(run, findings, verdicts) {
@@ -170,12 +243,16 @@ function composeDelivery(run, findings, verdicts) {
       L.push('Note: the verification did not pass its checks (status: ' + run.status + '). ' + JSON.stringify(run.checks || {}));
     }
     for (const n of run.notes || []) L.push('Note: ' + n);
+    const reruns = Object.values(run.reruns || {});
+    if (reruns.length) L.push('A script ran the proofs of the Important findings again. It confirmed ' + reruns.filter(r => r.confirmed).length + ' of ' + reruns.length + '.');
     L.push('"Proven Important" and "Important (harm unproven, execution environment)" are to be fixed.',
       'For "Unproven or contract unknown", do not decide by yourself whether to fix or skip. Ask the user to decide (unproven is not evidence of being wrong).',
       '"Nit" may be skipped. Its basis can serve as the reason for skipping (Review notes).', '');
     const byId = new Map(findings.map(f => [f.id, f]));
     const open = v => v.event === 'unproven' || v.harm === 'unproven' || v.contract_unknown === true;
-    const problem = v => severityProblem(v, run.checks.noCommands);
+    const rerun = v => (v.severity === 'Important' && !severityProblem(v, run.checks.noCommands) ? run.reruns?.[v.id] : undefined);
+    const problem = v => severityProblem(v, run.checks.noCommands)
+      || (rerun(v) && !rerun(v).confirmed ? 'reported as Important, but the re-run did not confirm it: ' + rerun(v).why : '');
     const sec = (title, list) => {
       if (!list.length) return;
       L.push('## ' + title);
@@ -184,6 +261,7 @@ function composeDelivery(run, findings, verdicts) {
         const tags = [v.proof, 'event: ' + v.event, 'harm: ' + v.harm];
         if (v.contract_unknown) tags.push('contract unknown');
         if (problem(v)) tags.push(problem(v));
+        else if (rerun(v)) tags.push('re-run confirmed');
         if (v.origin === 'new') tags.push('severity: ' + v.severity + (open(v) && v.severity === 'Nit' ? ' (unproven or contract unknown)' : ''));
         L.push('- #' + v.id + ' ' + v.location + ' (' + tags.join(', ') + ')' + (f ? ' — ' + firstSentence(f.summary) : ''));
         L.push('  Basis: ' + v.note);
@@ -314,6 +392,15 @@ function pythonText(py) {
   ].join('\n');
 }
 
+function reproTexts(py) {
+  const run = file => (py ? (WIN ? "& '" + py.python + "' " : "'" + py.python + "' ") : '<command> ') + file;
+  return {
+    REPRO_EXAMPLE: run('slop-exp/repro_8.py'),
+    TRY_CONTROL: py ? 'For example, copy the whole source folder into `slop-exp/`, put the changed files over that copy, and run `repro` with PYTHONPATH set to the copy.'
+      : 'For example, run `repro` in a copy of the sources in `slop-exp/` with the changed files put over it.',
+  };
+}
+
 function printRun(run) {
   console.log(JSON.stringify({ status: run.status, out: run.out, worktree: run.worktree, commit: run.commit,
     sandbox: run.sandbox, summary: run.summary, checks: run.checks, error: run.error, keptWorktree: run.keptWorktree }, null, 2));
@@ -370,7 +457,7 @@ async function prepare(argv) {
       WORKTREE: wt, OUTDIR: wt + '/slop-exp', COMMIT: run.commit, PYTHON_ENV: pythonText(run.python),
       SANDBOX: sandboxText(run.sandbox, wt), REPO_RULES: setup.rules.map(r => '- ' + r).join('\n'),
       NEXT_ID: String(Math.max(...reviewIds) + 1), POLICY: policy.trim(), SCOPE: a.scope,
-      FINDINGS: JSON.stringify(findings, null, 2),
+      FINDINGS: JSON.stringify(findings, null, 2), ...reproTexts(run.python),
     };
     fs.writeFileSync(path.join(out, 'prompt.md'), template.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vals ? vals[k] : m)));
     run.status = 'prepared';
@@ -413,40 +500,46 @@ function parseFinishArgs(argv) {
   return a;
 }
 
+// Runs once, before the re-runs: they run commands of the verifier in the same workspace.
+function collect(run, out) {
+  const wt = run.worktree;
+  run.checks.worktree = fs.existsSync(wt);
+  if (!run.checks.worktree) {
+    run.checks.head = false;
+    run.checks.changedOutsideOutdir = ['(worktree missing: ' + wt + ')'];
+    return;
+  }
+  run.checks.head = git(wt, ['rev-parse', 'HEAD']) === run.commit;
+  const status = git(wt, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean);
+  run.checks.changedOutsideOutdir = status.filter(l => !l.slice(3).startsWith('slop-exp/'));
+  const work = path.join(wt, 'slop-exp');
+  if (fs.existsSync(work)) fs.cpSync(work, path.join(out, 'work'), { recursive: true });
+  for (const f of ['report.md', 'verdicts.json']) {
+    if (fs.existsSync(path.join(work, f))) fs.copyFileSync(path.join(work, f), path.join(out, f));
+  }
+}
+
 async function finish(argv) {
   const a = parseFinishArgs(argv);
   const out = slash(path.resolve(a.out));
   const run = JSON.parse(fs.readFileSync(path.join(out, 'run.json'), 'utf8'));
   const saveRun = () => fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(run, null, 2) + '\n');
-  const outRel = 'slop-exp';
   const wt = run.worktree;
   let findings = [];
   let verdicts = null;
   let keep = !!a.keep;
   run.agentStatus = a['agent-status'];
   if (a['cost-usd'] !== undefined) run.costUsd = Number(a['cost-usd']);
-  if (a.reason) (run.notes ||= []).push(a.reason);
+  if (a.reason && !run.reruns) (run.notes ||= []).push(a.reason);
   run.checks ||= {};
+  let left = false;
   try {
     findings = JSON.parse(fs.readFileSync(path.join(out, 'findings.json'), 'utf8'));
     const reviewIds = findings.map(f => f.id);
     const finalPath = path.join(out, 'raw', 'final.txt');
     if (fs.existsSync(finalPath)) run.finalText = fs.readFileSync(finalPath, 'utf8');
 
-    run.checks.worktree = fs.existsSync(wt);
-    if (run.checks.worktree) {
-      run.checks.head = git(wt, ['rev-parse', 'HEAD']) === run.commit;
-      const status = git(wt, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean);
-      run.checks.changedOutsideOutdir = status.filter(l => !l.slice(3).startsWith(outRel + '/'));
-      const work = path.join(wt, outRel);
-      if (fs.existsSync(work)) fs.cpSync(work, path.join(out, 'work'), { recursive: true });
-      for (const f of ['report.md', 'verdicts.json']) {
-        if (fs.existsSync(path.join(work, f))) fs.copyFileSync(path.join(work, f), path.join(out, f));
-      }
-    } else {
-      run.checks.head = false;
-      run.checks.changedOutsideOutdir = ['(worktree missing: ' + wt + ')'];
-    }
+    if (!run.reruns) collect(run, out);
     try { verdicts = JSON.parse(fs.readFileSync(path.join(out, 'verdicts.json'), 'utf8')); }
     catch { verdicts = verdictsFromText(run.finalText || ''); if (verdicts) run.checks.verdictsFrom = 'final answer'; }
     const sandboxed = !!(run.sandbox && run.sandbox.available);
@@ -454,6 +547,17 @@ async function finish(argv) {
     const v = validateVerdicts(verdicts, reviewIds, run.checks.noCommands);
     run.checks.verdictProblems = v.problems;
     run.checks.missingIds = v.missing;
+
+    if (sandboxed && Array.isArray(verdicts)) {
+      const blocked = run.agentStatus !== 'completed' ? 'the verifier did not finish'
+        : !run.checks.head || run.checks.changedOutsideOutdir.length ? 'the workspace no longer holds the reviewed code' : '';
+      run.reruns ||= {};
+      saveRun();
+      left = rerunProofs(run, out, verdicts, blocked, Number(a['rerun-ms'] ?? RERUN_CALL_MS));
+      if (left) { run.status = 'rerunning'; return; }
+    } else if (Array.isArray(verdicts) && verdicts.some(v => v.severity === 'Important')) {
+      (run.notes ||= []).push('The proofs were not run again, because there is no sandbox.');
+    }
 
     let originalOk = true;
     if (run.original && run.original.before) {
@@ -478,7 +582,7 @@ async function finish(argv) {
     if (Array.isArray(verdicts)) {
       const count = s => verdicts.filter(x => x.severity === s).length;
       run.summary = { Important: count('Important'), 'Important-env': count('Important-env'), Nit: count('Nit'),
-        new: verdicts.filter(x => x.origin === 'new').length };
+        new: verdicts.filter(x => x.origin === 'new').length, confirmed: Object.values(run.reruns || {}).filter(r => r.confirmed).length };
     } else verdicts = null;
     if (run.agentStatus !== 'completed') run.error = 'the verifier did not finish (' + run.agentStatus + ')';
   } catch (e) {
@@ -486,6 +590,11 @@ async function finish(argv) {
     run.error = String(e && e.stack || e);
     keep = true;
   } finally {
+    if (left) {
+      saveRun();
+      printRun(run);
+      return;
+    }
     run.durationMin = +((Date.now() - Date.parse(run.startedAt)) / 60000).toFixed(1);
     run.finishedAt = new Date().toISOString();
     if (fs.existsSync(wt)) {
@@ -507,7 +616,8 @@ const USAGE = [
   '  verify-findings.mjs prepare --repo <path> --findings <file|-> --scope <text> --work-root <dir>',
   '      [--out <dir>] [--policy <path>] [--run-id <id>]',
   '  verify-findings.mjs finish --out <dir> [--agent-status completed|failed|stopped]',
-  '      [--cost-usd <usd>] [--reason <text>] [--keep]',
+  '      [--cost-usd <usd>] [--reason <text>] [--keep] [--rerun-ms <ms>]',
+  '      Call finish again while it prints the status "rerunning".',
 ].join('\n');
 
 const sub = process.argv[2];

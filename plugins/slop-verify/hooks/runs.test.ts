@@ -138,6 +138,19 @@ test('the owner beats on every tick until delivery, also while prepare is still 
   expect(w.store.runs.r2.beat).toBe(5)
 })
 
+test('finish is called again while proofs are still being run, and the report is delivered once', async ($, on) => {
+  const answers = ['rerunning', 'rerunning', 'ok']
+  const w = world(on, {
+    runs: [stored({ sessionId: 'me', phase: 'reported', agentStatus: 'completed' })],
+    process: async (_, clock) => { await clock.sleep(TICK / 3); return { status: answers.shift() } },
+  })
+  await start($)
+  await w.ticks(4)
+  expect(w.seen.finished).toEqual(['completed', 'completed', 'completed'])
+  expect(w.seen.delivered).toEqual(['the report'])
+  expect(w.store.runs.r1.phase).toBe('delivered')
+})
+
 const FINDINGS = JSON.stringify([{ id: 1, summary: 'One.', severity: 'important' }, { id: 2, summary: 'Two.', severity: 'nit' }])
 
 test('findings from /code-review and from the command are queued for verification', async ($, on) => {
