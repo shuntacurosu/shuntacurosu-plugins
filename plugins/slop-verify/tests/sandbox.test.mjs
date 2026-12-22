@@ -35,9 +35,10 @@ test('git looks for the user settings inside the workspace, because the real one
   assert.ok(home.startsWith(run.worktree + '/'), home);
 });
 
-test('a failed command shows its own error, not the drive warning of MXC', t => {
-  const note = 'pwsh.exe versions before 7.7 require read-only access to the root drive (C:\\) to start.';
-  const { result } = world(t).prepare([finding(1)]).command('exit 1', 'my own error\n' + note + '{"error":{"message":"' + note + '"}}\n');
+test('a failed command keeps the drive warning of MXC and says that it is not the cause', t => {
+  const warning = 'pwsh.exe versions before 7.7 require read-only access to the root drive to start.\n';
+  const { result } = world(t).prepare([finding(1)]).command('exit 1', 'my own error\n' + warning);
   assert.equal(result.code, 1);
-  assert.equal(result.stderr, 'my own error\n');
+  assert.ok(result.stderr.startsWith('my own error\n' + warning));
+  assert.match(result.stderr, /\[slop-verify\] .*rest of the output/);
 });

@@ -236,7 +236,7 @@ function sandboxProbe(workRoot) {
   if (!WIN && process.platform !== 'linux') return { available: false, reason: 'the MXC sandbox runs on Windows and Linux only in this version' };
   const s = ensureSdk(workRoot);
   if (s.error) return { available: false, reason: s.error, install: s.install };
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--probe', '--sdk-dir', s.sdkDir],
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--probe', '--sdk-dir', s.sdkDir, '--shell', findShell()],
     { windowsHide: true, encoding: 'utf8' });
   const line = (r.stdout || '').trim().split('\n').filter(l => l.startsWith('{')).pop();
   try { return { ...JSON.parse(line), sdkDir: slash(s.sdkDir), install: s.install }; }
@@ -271,7 +271,8 @@ function sandboxSpec(setup, repo, wt, py) {
   for (const p of setup.sandboxReadonly) add(path.resolve(repo, p));
   return {
     cwd: wt, shell, rw: [wt], ro: [...ro], deny: [],
-    env: { ...(py ? { PYTHONPATH: py.pythonpath } : {}), PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', SLOP_VERIFY_CHILD: '1' },
+    // Git stops when it is refused its settings in the real home folder.
+    env: { ...(WIN ? { HOME: wt + '/slop-exp/_home' } : {}), ...(py ? { PYTHONPATH: py.pythonpath } : {}), PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1', SLOP_VERIFY_CHILD: '1' },
     cmdDir: wt + '/slop-exp/_cmd',
   };
 }
@@ -289,9 +290,9 @@ function sandboxText(sandbox, wt) {
   return [
     '- Run commands ' + tool + '. Commands run inside the Microsoft MXC sandbox.',
     '  - Each call starts in ' + wt + ' as the working folder. ' + (WIN ? 'Set-Location (cd)' : 'cd') + ' does not carry over to the next call.',
-    '  - You can write only inside ' + wt + '. There is no network. ' + (WIN
+    '  - You can write only inside ' + wt + '. There is no network. ' + (sandbox.wholeDrive
       ? 'Outside the workspace you can read the allowed tools (the Python environment, Git, PowerShell). The sandbox also leaves the system drive readable, because PowerShell needs it, but do not read other files there.'
-      : 'Outside the workspace you can read nothing except the allowed tools (the Python environment, Git, system commands).'),
+      : 'Outside the workspace you can read nothing except the allowed tools (the Python environment, Git, ' + (WIN ? 'PowerShell' : 'system commands') + ').'),
     ...(WIN ? [
       '  - Git Bash (bash.exe, sh.exe) cannot start. You can use git only to read (log, show, diff, status, grep).',
     ] : [
@@ -354,7 +355,10 @@ async function prepare(argv) {
     run.python = setup.python ? { python: setup.python, pythonpath: slash(path.join(wt, setup.pythonpath)) } : null;
 
     run.sandbox = sandboxProbe(workRoot);
-    const spec = { ...sandboxSpec(setup, repo, wt, run.python), sdkDir: run.sandbox.sdkDir };
+    const spec = { ...sandboxSpec(setup, repo, wt, run.python), sdkDir: run.sandbox.sdkDir, wholeDrive: !!run.sandbox.wholeDrive };
+    if (spec.wholeDrive) {
+      run.notes = ['The sandbox let the verifier read the whole system drive, because PowerShell did not start without that. PowerShell 7.7 or later should not need it.'];
+    }
     fs.writeFileSync(path.join(out, 'sandbox.json'), JSON.stringify(spec, null, 2) + '\n');
 
     run.policyPath = slash(a.policy ? path.resolve(a.policy) : path.join(ROOT, 'policy', 'REVIEW.md'));

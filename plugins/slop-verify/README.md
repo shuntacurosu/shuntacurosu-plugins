@@ -79,7 +79,8 @@ The verifier's environment is set automatically from the repository being verifi
 - The verifier works inside a copy of the working tree. The copy includes uncommitted changes.
 - The verifier's commands run in PowerShell on Windows and in Bash on Linux, inside the MXC sandbox.
   - It can write only inside the copy and, on Windows, in a private temp folder that `TEMP` points to. On Linux, writes outside the copy (including `/tmp`) do not fail, and they vanish when the command ends.
-  - On Windows it can read the whole system drive (`C:`), because MXC grants that for `pwsh`. It cannot write there. The verifier is told not to read other files there, but the sandbox does not stop it.
+  - It can read the copy, the tools on `PATH`, the Python environment, Git, the original `.git` and the folders of the operating system. To let it read more, use `sandboxReadonly`. It cannot read your home folder, so your own Git settings do not apply.
+  - On Windows, each verification first tries to start `pwsh` with these limits. If that fails, the verifier can also read the whole system drive (`C:`), but not write there. The report then has a note about it.
   - There is no network.
   - Only allowed environment variables are passed in.
   - Past the timeout, the command is stopped together with the child processes it started.
