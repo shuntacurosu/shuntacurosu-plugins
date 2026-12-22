@@ -11,6 +11,7 @@ export type SubRun = {
   phase: 'queued' | 'preparing' | 'spawned' | 'reported' | 'finishing' | 'finished' | 'delivered'
   phaseAt: number
   createdAt: number
+  beat?: number
   agentId?: string
   worktree?: string
   commit?: string
