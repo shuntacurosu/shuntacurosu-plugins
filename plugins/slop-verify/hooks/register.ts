@@ -212,7 +212,6 @@ async function deliverRun($: any, run: SubRun) {
   $.ui.toast('slop-verify: delivered the verification result')
 }
 
-// Runs outside tick(), which can wait 10 minutes for prepare.
 async function beat($: any) {
   try {
     const sid: string = await $.session.id()

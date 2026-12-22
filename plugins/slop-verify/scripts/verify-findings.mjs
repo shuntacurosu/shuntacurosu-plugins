@@ -112,7 +112,6 @@ function newRunId() {
     + '-' + Math.random().toString(16).slice(2, 6);
 }
 
-// What each severity needs, from policy/REVIEW.md.
 const SEVERITY_NEEDS = {
   Important: { proof: ['L3'], event: ['reproduced'], harm: ['yes', 'conditional'], contract_unknown: [false] },
   'Important-env': { proof: ['L1', 'L2'], harm: ['unproven'], env_blocked: [true], contract_unknown: [false] },
@@ -447,7 +446,6 @@ async function finish(argv) {
     try { verdicts = JSON.parse(fs.readFileSync(path.join(out, 'verdicts.json'), 'utf8')); }
     catch { verdicts = verdictsFromText(run.finalText || ''); if (verdicts) run.checks.verdictsFrom = 'final answer'; }
     const sandboxed = !!(run.sandbox && run.sandbox.available);
-    // sandbox-exec.mjs adds one line to this log per command.
     run.checks.noCommands = sandboxed && !fs.existsSync(path.join(out, 'raw', 'commands.jsonl'));
     const v = validateVerdicts(verdicts, reviewIds, run.checks.noCommands);
     run.checks.verdictProblems = v.problems;

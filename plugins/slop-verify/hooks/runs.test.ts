@@ -8,8 +8,6 @@ function stored(over: any = {}) {
     phase: 'spawned', phaseAt: 0, createdAt: 0, spawnedAt: 0, ...over }
 }
 
-// This session is 'me'. $.store is one file that other sessions write too, so the test holds it
-// and writes to it as they do.
 function world(on: any, { runs = [], env = {}, file = 'the report', process }: { runs?: any[], env?: Record<string, string>, file?: string, process?: (argv: string[], clock: any) => any } = {}) {
   const clock = mock.clock(on, { now: 10 * HOUR })
   mock.env(on, { OS: 'Windows_NT', ...env })
