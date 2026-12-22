@@ -192,8 +192,13 @@ async function finishRun($: any, run: SubRun, status: 'completed' | 'failed' | '
   const argv = ['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out, '--agent-status', status,
     ...(cost !== undefined ? ['--cost-usd', cost.toFixed(4)] : []), ...(reason ? ['--reason', reason] : [])]
   try {
-    const r = await $.process.run(argv, { cwd: run.cwd, timeoutMs: 5 * 60_000 })
-    if (!lastJson(r.stdout)) await writeFallback($, run, 'the checks failed (exit ' + r.exitCode + ')')
+    for (;;) {
+      const r = await $.process.run(argv, { cwd: run.cwd, timeoutMs: 10 * 60_000 })
+      const done = lastJson(r.stdout)
+      if (!done) await writeFallback($, run, 'the checks failed (exit ' + r.exitCode + ')')
+      if (done?.status !== 'rerunning') break
+      await setPhase($, run.runId, 'finishing')
+    }
   } catch (err) {
     await writeFallback($, run, 'the checks failed: ' + String(err))
   }
