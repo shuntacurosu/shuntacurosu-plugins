@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPTS = fileURLToPath(new URL('../scripts/', import.meta.url));
 
 // Stands in for @microsoft/mxc-sdk. It records what it is asked to run and starts nothing: on Linux
-// the command line ends in `kill -KILL -1`, which outside a sandbox kills every process of the user.
+// the wrapper script runs `kill -KILL -1`, which outside a sandbox kills every process of the user.
 const STUB_SDK = `import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
