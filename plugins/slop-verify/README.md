@@ -24,16 +24,20 @@ On the first verification, `@microsoft/mxc-sdk` is installed with `npm install` 
 
 1. Run `/code-review` in an interactive session.
 2. When the review ends, a notice that the findings are being verified arrives instead of the findings.
-3. When the verification ends, the report arrives in a new message. Verification of about 20 findings takes about 15 to 55 minutes.
+3. When the verification ends, the report arrives in a new message. Verification of about 20 findings takes about 8 to 35 minutes. The slowest verifier decides, for example one that has to prove a race condition.
 
-The report has four sections.
+The findings are shared among up to 6 verifiers that work at the same time, about 4 findings each. Findings that are close to each other in the code go to the same verifier. The result is one report.
+
+The report has up to six sections.
 
 | Section | Meaning |
 |---|---|
 | Proven Important | Real harm that users can see, reproduced through the public API and confirmed by a second run without the verifier. To fix |
 | Important (harm unproven, execution environment) | Cannot be reproduced for execution-environment reasons, but the code determines the failure |
 | Unproven or contract unknown | The documents do not settle whether the usage is legitimate. A person decides |
+| Not verified | A verifier ended without a verdict for these findings. A person decides |
 | Nit | May be skipped |
+| Other problems | New problems that the verifiers noticed. Two verifiers can report the same one |
 
 With `/slop-verify-findings <findings JSON>`, you can send findings you already have to the verifier without going through `/code-review`. The file holds an array of findings or an object `{"findings": [...]}`, either as plain JSON or in a Markdown `json` code block. When the ids are missing, repeated or not whole numbers, the findings are numbered again from 1.
 
@@ -78,12 +82,13 @@ The verifier's environment is set automatically from the repository being verifi
 | `SLOP_VERIFY_MODEL` | The verifier's model. Default `opus` |
 | `SLOP_VERIFY_EFFORT` | The verifier's effort. Default `xhigh` |
 | `SLOP_VERIFY_MAX_TURNS` | The verifier's maximum number of turns. Default 400 |
+| `SLOP_VERIFY_PARALLEL` | The maximum number of verifiers per review. Default 6, or three quarters of the CPU cores if that is less |
 | `SLOP_VERIFY_POLICY` | The verification criteria file. Default `policy/REVIEW.md` |
 | `SLOP_VERIFY_OFF=1` | Do nothing |
 
 ## What the verifier can do
 
-- The verifier works inside a copy of the working tree. The copy includes uncommitted changes.
+- Each verifier works inside its own copy of the working tree. The copy includes uncommitted changes.
 - The verifier's commands run in PowerShell on Windows and in Bash on Linux, inside the MXC sandbox.
   - It can write only inside the copy and, on Windows, in a private temp folder that `TEMP` points to. On Linux, writes outside the copy (including `/tmp`) do not fail, and they vanish when the command ends.
   - It can read the copy, the tools on `PATH`, the Python environment, Git, the original `.git` and the folders of the operating system. To let it read more, use `sandboxReadonly`. It cannot read your home folder, so your own Git settings do not apply.
@@ -102,9 +107,9 @@ The records of each verification stay in `runs/<id>/` in the plugin's data folde
 | File | Contents |
 |---|---|
 | `delivery.md` | The text delivered to the session |
-| `report.md`, `verdicts.json` | The verifier's report and the verdict for each finding |
-| `work/` | Scripts and outputs the verifier wrote |
-| `raw/reruns.jsonl` | The commands of the second runs. Their results are in `reruns` in `run.json` |
+| `report.md`, `verdicts.json` | The reports of all verifiers and the verdict for each finding |
+| `parts/<n>/work/` | Scripts and outputs that verifier `n` wrote |
+| `parts/<n>/raw/` | The commands of verifier `n` (`commands.jsonl`) and of the second runs (`reruns.jsonl`). The results of the second runs are in `reruns` in `run.json` |
 | `run.json` | Commit, criteria version, cost, time, check results, status (`ok`, `invalid`, `failed`) |
 
 ## Good to know
@@ -114,8 +119,8 @@ The records of each verification stay in `runs/<id>/` in the plugin's data folde
 - On Linux, when the sandbox cannot be used (no bubblewrap, namespaces cannot be created and so on), it also runs without a sandbox. Without a sandbox, the proofs are not run again. The first line of the report says "sandbox: none", and the reason is in `sandbox.reason` in `run.json`.
 - Inside Docker, bubblewrap cannot create namespaces under the default seccomp. Pass `--security-opt seccomp=unconfined`, or a seccomp profile that allows `clone`, `unshare`, `mount`, `umount2` and `pivot_root`. A non-root user (`--user`) and `--init` are also recommended. The tested settings are in [notes/linux-sandbox in llm-slop-research](https://github.com/shuntacurosu/llm-slop-research/tree/main/notes/linux-sandbox).
 - The verifier can read the original repository's `.git`. It can see committed content and refs.
-- The cost is how much the whole session's cost grew during the verification. About 20 findings cost around 5 USD.
-- When the session that started a verification ends, another session in the same folder delivers the findings as "unverified". It first waits about 2 minutes for a sign of life from the first session, so a verification that is still running is left alone. A verification that runs past 120 minutes is also delivered as "unverified" without waiting for its result.
+- The cost is how much the whole session's cost grew during the verification. About 20 findings cost around 8 USD. One verifier (`SLOP_VERIFY_PARALLEL=1`) costs about half of that and takes about twice as long.
+- When the session that started a verification ends, another session in the same folder delivers the findings as "unverified". It first waits about 2 minutes for a sign of life from the first session, so a verification that is still running is left alone. After 120 minutes, the report is delivered without waiting for the verifiers that are still running. Their findings are listed as not verified, and the results of the others count.
 
 ## Run the tests
 

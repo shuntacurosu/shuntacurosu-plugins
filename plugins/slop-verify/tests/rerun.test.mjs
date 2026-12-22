@@ -61,7 +61,7 @@ test('finish goes on where the last call stopped until every proof ran again', t
 });
 
 test('a verifier that did not finish proves nothing', t => {
-  const done = verify(t, [verdict(1)], { finish: { args: ['--agent-status', 'stopped'] } });
+  const done = verify(t, [verdict(1)], { finish: { args: ['--agents', 'stopped'] } });
   assert.equal(done.sections[PROVEN], undefined);
   assert.match(done.sections[OPEN][1], /did not confirm/);
 });
