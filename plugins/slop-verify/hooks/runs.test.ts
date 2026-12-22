@@ -4,7 +4,7 @@ const TICK = 15_000
 const HOUR = 3_600_000
 
 function stored(over: any = {}) {
-  return { runId: 'r1', out: 'D:/out/r1', workRoot: 'D:/w', cwd: 'D:/repo', sessionId: 'other', count: 1,
+  return { runId: 'r1', out: '/out/r1', workRoot: '/w', cwd: '/repo', sessionId: 'other', count: 1,
     phase: 'spawned', phaseAt: 0, createdAt: 0, spawnedAt: 0, ...over }
 }
 
@@ -31,7 +31,7 @@ function world(on: any, { runs = [], env = {}, file = 'the report', process }: {
   })
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'me' }))
-  on('session.cwd', () => ({ value: 'D:/repo' }))
+  on('session.cwd', () => ({ value: '/repo' }))
   on('session.usage', () => ({ value: {} }))
   on('agent.register', (_: any, e: any) => { seen.registered.push(e.name); return { value: { agent: 'slop-verify:' + e.name } } })
   on('command.register', (_: any, e: any) => { seen.registered.push('/' + e.name); return { value: { command: e.name } } })
@@ -45,7 +45,7 @@ function world(on: any, { runs = [], env = {}, file = 'the report', process }: {
   on('ui.log', (_: any, e: any) => { throw new Error(e.text) })
   on('fs.read', () => ({ value: file }))
   on('fs.write', () => ({ value: undefined }))
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: 'D:/w' } }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/w' } }))
   on('process.run', async (_: any, e: any) => {
     if (e.argv[2] === 'finish') seen.finished.push(e.argv[e.argv.indexOf('--agent-status') + 1])
     const out = (await process?.(e.argv, clock)) ?? { status: 'ok' }
@@ -58,8 +58,8 @@ function world(on: any, { runs = [], env = {}, file = 'the report', process }: {
   return { store, change, seen, ticks, clock }
 }
 
-const start = ($: any) => $.session.start({ cwd: 'D:/repo', surface: 'terminal', isInteractive: true })
-const send = ($: any) => $.command.run({ command: 'slop-verify-findings', args: 'D:/findings.json', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+const start = ($: any) => $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+const send = ($: any) => $.command.run({ command: 'slop-verify-findings', args: '/findings.json', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
 
 async function review($: any, answer: string) {
   await $.skill.prompt({ skill: 'code-review', text: 'Review the diff.' })
@@ -124,7 +124,7 @@ test('the owner beats on every tick until delivery, also while prepare is still 
     process: async (argv, clock) => {
       if (argv[2] !== 'prepare') return undefined
       await clock.sleep(20 * TICK)
-      return { status: 'prepared', worktree: 'D:/w/r1', commit: 'c', sandbox: { available: true } }
+      return { status: 'prepared', worktree: '/w/r1', commit: 'c', sandbox: { available: true } }
     },
   })
   await start($)
