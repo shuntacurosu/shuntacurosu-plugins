@@ -86,32 +86,44 @@ export function world(t, { needsDrive = false, sandbox = true } = {}) {
   }
 
   return {
-    prepare(findings) {
+    // One verifier unless a test asks for more.
+    prepare(findings, args = ['--parallel', '1']) {
       const input = path.join(dir, 'input.txt');
       fs.writeFileSync(input, typeof findings === 'string' ? findings : JSON.stringify(findings));
-      const run = cli('verify-findings.mjs', ['prepare', '--repo', repo, '--findings', input, '--scope', 'test', '--work-root', workRoot]);
-      return {
-        ...run,
-        findings: () => JSON.parse(fs.readFileSync(path.join(run.out, 'findings.json'), 'utf8')),
-        prompt: () => fs.readFileSync(path.join(run.out, 'prompt.md'), 'utf8'),
+      const run = cli('verify-findings.mjs', ['prepare', '--repo', repo, '--findings', input, '--scope', 'test', '--work-root', workRoot, ...args]);
+      const read = (dir, name) => fs.readFileSync(path.join(dir, name), 'utf8');
+      const put = (part, name, text) => {
+        const file = path.join(part.worktree, 'slop-exp', name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, text);
+      };
+      const parts = (run.parts ?? []).map(part => ({
+        ...part,
+        prompt: () => read(part.out, 'prompt.md'),
+        findings: () => JSON.parse(/# Target findings[\s\S]*?```json\n([\s\S]*?)\n```/.exec(read(part.out, 'prompt.md').replaceAll('\r\n', '\n'))[1]),
         command(text, stderr = '') {
           fs.writeFileSync(path.join(sdk, 'dist', 'stderr'), stderr);
-          const result = cli('sandbox-exec.mjs', ['--spec', path.join(run.out, 'sandbox.json'), '--log', path.join(run.out, 'raw', 'commands.jsonl')], text);
-          const config = JSON.parse(fs.readFileSync(path.join(sdk, 'dist', 'configs.jsonl'), 'utf8').trim().split('\n').pop());
+          const result = cli('sandbox-exec.mjs', ['--spec', path.join(part.out, 'sandbox.json'), '--log', path.join(part.out, 'raw', 'commands.jsonl')], text);
+          const config = JSON.parse(read(path.join(sdk, 'dist'), 'configs.jsonl').trim().split('\n').pop());
           return { ...config, result };
         },
         // repro.py fails while a.py says x = 1. The control says x = 2.
-        finish(verdicts, { files = {}, rules = [], args = [] } = {}) {
-          const all = { 'verdicts.json': JSON.stringify(verdicts), 'control/a.py': 'x = 2\n', ...files,
-            'stub.json': JSON.stringify([...rules, { command: 'repro.py', file: 'a.py', failsWhile: 'x = 1' }]) };
-          for (const [name, text] of Object.entries(all)) {
-            const file = path.join(run.worktree, 'slop-exp', name);
-            fs.mkdirSync(path.dirname(file), { recursive: true });
-            fs.writeFileSync(file, text);
-          }
+        write(verdicts, { files = {}, rules = [] } = {}) {
+          for (const [name, text] of Object.entries({ 'verdicts.json': JSON.stringify(verdicts), 'control/a.py': 'x = 2\n', ...files,
+            'stub.json': JSON.stringify([...rules, { command: 'repro.py', file: 'a.py', failsWhile: 'x = 1' }]) })) put(part, name, text);
+        },
+      }));
+      return {
+        ...run,
+        ...parts[0],
+        out: run.out,
+        parts,
+        findings: () => JSON.parse(read(run.out, 'findings.json')),
+        finish(verdicts, { args = [], ...work } = {}) {
+          if (verdicts) parts[0].write(verdicts, work);
           let done, calls = 0;
           do { done = cli('verify-findings.mjs', ['finish', '--out', run.out, ...args]); calls++; } while (done.status === 'rerunning' && calls < 20);
-          const delivery = fs.readFileSync(path.join(run.out, 'delivery.md'), 'utf8');
+          const delivery = read(run.out, 'delivery.md');
           return { ...done, calls, delivery, sections: sections(delivery) };
         },
       };

@@ -3,7 +3,8 @@ import { expect, mock, test } from 'claude-code/testing'
 const WT = 'D:/wt/run-1'
 const RUN = {
   runId: 'run-1', out: 'D:/out/run-1', cwd: 'D:/repo', sessionId: 's1', profile: 'pytest', count: 1,
-  phase: 'spawned', phaseAt: 0, createdAt: 0, agentId: 'verifier-1', worktree: WT, sandbox: true,
+  phase: 'spawned', phaseAt: 0, createdAt: 0, sandbox: true,
+  parts: [{ out: 'D:/out/run-1/parts/1', worktree: WT, agentId: 'verifier-1' }, { out: 'D:/out/run-1/parts/2', worktree: 'D:/wt/run-2', agentId: 'verifier-2' }],
 }
 
 function world($: any, on: any, { os = 'Windows_NT', sandbox = true }: { os?: string, sandbox?: boolean } = {}) {
@@ -28,6 +29,14 @@ test('the verifier cannot read or write outside its worktree', async ($, on) => 
   expect(up.deny).toContain(WT)
   const grep = await $.tool.call({ tool: 'Grep', pattern: 'x', path: 'D:\\repo', agentId: 'verifier-1' })
   expect(grep.deny).toContain(WT)
+})
+
+test('a verifier cannot use the worktree of another one', async ($, on) => {
+  world($, on)
+  const other = await $.tool.call({ tool: 'Read', file_path: 'D:/wt/run-2/a.py', agentId: 'verifier-1' })
+  expect(other.deny).toContain(WT)
+  const own = await $.tool.call({ tool: 'Read', file_path: 'D:/wt/run-2/a.py', agentId: 'verifier-2' })
+  expect(own.result).toEqual('reached')
 })
 
 test('the verifier reads and writes inside its worktree', async ($, on) => {
