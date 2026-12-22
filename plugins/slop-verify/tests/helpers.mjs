@@ -12,14 +12,20 @@ const SCRIPTS = fileURLToPath(new URL('../scripts/', import.meta.url));
 const STUB_SDK = `import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+const drive = path.parse(os.tmpdir()).root;
+const here = name => new URL(name, import.meta.url);
 export const getPlatformSupport = () => ({ isSupported: true, availableMethods: ['stub'] });
-export const getAvailableToolsPolicy = () => ({ readonlyPaths: [] });
+export const getAvailableToolsPolicy = () => ({ readonlyPaths: [drive, path.join(drive, 'some-tool')] });
 export const getTemporaryFilesPolicy = () => ({ readonlyPaths: [], readwritePaths: [os.tmpdir()] });
 export const createConfigFromPolicy = policy => ({ policy, process: {} });
 export function spawnSandboxFromConfig(config) {
-  fs.appendFileSync(new URL('configs.jsonl', import.meta.url), JSON.stringify(config) + '\\n');
+  fs.appendFileSync(here('configs.jsonl'), JSON.stringify(config) + '\\n');
+  const refused = fs.existsSync(here('needs-drive')) && !config.policy.filesystem.readonlyPaths.includes(drive);
+  const stderr = fs.existsSync(here('stderr')) ? fs.readFileSync(here('stderr')) : '';
+  const code = refused || stderr ? 1 : 0;
   const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() {} });
-  setImmediate(() => { child.emit('exit', 0, null); child.emit('close', 0, null); });
+  setImmediate(() => { child.stderr.emit('data', stderr); child.emit('exit', code, null); child.emit('close', code, null); });
   return child;
 }
 `;
@@ -48,7 +54,7 @@ export const verdict = (id, over = {}) => ({
 
 export const finding = (id, over = {}) => ({ id, file: 'a.py', line: 1, summary: 'Finding ' + id + '.', severity: 'important', ...over });
 
-export function world(t) {
+export function world(t, { needsDrive = false } = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'slop-verify-test-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const repo = path.join(dir, 'repo');
@@ -58,6 +64,7 @@ export function world(t) {
   fs.mkdirSync(path.join(sdk, 'dist'), { recursive: true });
   fs.writeFileSync(path.join(sdk, 'package.json'), '{"name":"@microsoft/mxc-sdk","type":"module"}');
   fs.writeFileSync(path.join(sdk, 'dist', 'index.js'), STUB_SDK);
+  if (needsDrive) fs.writeFileSync(path.join(sdk, 'dist', 'needs-drive'), '');
   fs.writeFileSync(path.join(repo, 'a.py'), 'x = 1\n');
   for (const args of [['init', '-q'], ['add', '-A'],
     ['-c', 'user.name=test', '-c', 'user.email=test@localhost', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'start']]) {
@@ -74,15 +81,18 @@ export function world(t) {
         ...run,
         findings: () => JSON.parse(fs.readFileSync(path.join(run.out, 'findings.json'), 'utf8')),
         prompt: () => fs.readFileSync(path.join(run.out, 'prompt.md'), 'utf8'),
-        command(text) {
-          cli('sandbox-exec.mjs', ['--spec', path.join(run.out, 'sandbox.json'), '--log', path.join(run.out, 'raw', 'commands.jsonl')], text);
-          return JSON.parse(fs.readFileSync(path.join(sdk, 'dist', 'configs.jsonl'), 'utf8').trim().split('\n').pop());
+        command(text, stderr = '') {
+          fs.writeFileSync(path.join(sdk, 'dist', 'stderr'), stderr);
+          const result = cli('sandbox-exec.mjs', ['--spec', path.join(run.out, 'sandbox.json'), '--log', path.join(run.out, 'raw', 'commands.jsonl')], text);
+          const config = JSON.parse(fs.readFileSync(path.join(sdk, 'dist', 'configs.jsonl'), 'utf8').trim().split('\n').pop());
+          return { ...config, result };
         },
         finish(verdicts) {
           fs.mkdirSync(path.join(run.worktree, 'slop-exp'), { recursive: true });
           fs.writeFileSync(path.join(run.worktree, 'slop-exp', 'verdicts.json'), JSON.stringify(verdicts));
           const done = cli('verify-findings.mjs', ['finish', '--out', run.out]);
-          return { ...done, sections: sections(fs.readFileSync(path.join(run.out, 'delivery.md'), 'utf8')) };
+          const delivery = fs.readFileSync(path.join(run.out, 'delivery.md'), 'utf8');
+          return { ...done, delivery, sections: sections(delivery) };
         },
       };
     },
