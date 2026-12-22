@@ -1,6 +1,6 @@
 import type { Register } from 'claude-code'
 import { parseFindings } from '../scripts/parse-findings.mjs'
-import type { SubRun } from '../types'
+import type { Part, SubRun } from '../types'
 
 let subLeft = 0
 function showStatus($: any) {
@@ -50,7 +50,7 @@ const PATH_KEYS: Record<string, string> = { Read: 'file_path', Write: 'file_path
 const GUIDE_GITBASH = 'Git Bash (bash.exe, sh.exe) and WSL cannot start inside this sandbox. Write the same thing as PowerShell commands.'
 
 let verifierType: string | undefined
-const agentRun = new Map<string, string>()
+const agentPart = new Map<string, { runId: string, index: number }>()
 let ticking = false
 const watched = new Map<string, { sessionId: string, beat: number | undefined, ticks: number }>()
 
@@ -80,14 +80,24 @@ async function setPhase($: any, runId: string, phase: SubRun['phase'], extra: Pa
   return updateRun($, runId, r => (r ? { ...r, ...extra, phase, phaseAt: at } : undefined))
 }
 
-async function runOfAgent($: any, agentId: string | undefined): Promise<SubRun | undefined> {
+async function changePart($: any, runId: string, index: number, over: Partial<Part>, extra: Partial<SubRun> = {}) {
+  await updateRun($, runId, r => (r?.parts && !r.late && (r.phase === 'preparing' || r.phase === 'spawned')
+    ? { ...r, ...extra, parts: r.parts.map((p, i) => (i === index ? { ...p, ...over } : p)) } : undefined))
+}
+
+async function partOfAgent($: any, agentId: string | undefined): Promise<{ run: SubRun, part: Part, index: number } | undefined> {
   if (!agentId) return undefined
   const all = await allRuns($)
-  const known = agentRun.get(agentId)
-  if (known && all[known]) return all[known]
-  const hit = Object.values(all).find(r => r.agentId === agentId)
-  if (hit) agentRun.set(agentId, hit.runId)
-  return hit
+  if (!agentPart.has(agentId)) {
+    for (const run of Object.values(all)) {
+      const index = run.parts?.findIndex(p => p.agentId === agentId) ?? -1
+      if (index >= 0) agentPart.set(agentId, { runId: run.runId, index })
+    }
+  }
+  const known = agentPart.get(agentId)
+  const run = known && all[known.runId]
+  const part = known && run?.parts?.[known.index]
+  return run && part ? { run, part, index: known.index } : undefined
 }
 
 async function sessionCost($: any): Promise<number | undefined> {
@@ -147,11 +157,12 @@ async function writeFallback($: any, run: SubRun, why: string) {
 
 async function startRun($: any, run: SubRun) {
   await setPhase($, run.runId, 'preparing')
+  const parallel = await $.env.get('SLOP_VERIFY_PARALLEL')
   const argv = [
     'node', $.plugin.root + '/scripts/verify-findings.mjs', 'prepare',
     '--repo', run.cwd, '--findings', run.out + '/input.txt', '--work-root', run.workRoot,
     '--out', run.out, '--run-id', run.runId, '--scope', SCOPE,
-    ...(run.policy ? ['--policy', run.policy] : []),
+    ...(run.policy ? ['--policy', run.policy] : []), ...(parallel ? ['--parallel', parallel] : []),
   ]
   let prepared: any
   try {
@@ -168,29 +179,38 @@ async function startRun($: any, run: SubRun) {
     return
   }
   if (!verifierType) await registerVerifier($)
-  const prompt = await $.fs.read(run.out + '/prompt.md')
-  const costBefore = await sessionCost($)
-  let spawned: any
-  try {
-    spawned = await $.agent.spawn({ subagentType: verifierType, prompt, cwd: prepared.worktree, description: 'slop-verify: verify ' + run.count + ' findings' })
-  } catch (err) {
-    await $.process.run(['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out,
-      '--agent-status', 'failed', '--reason', 'Could not start the verifier: ' + String(err)], { timeoutMs: 5 * 60_000 }).catch(() => undefined)
+  const parts: Part[] = prepared.parts.map((p: Part) => ({ out: p.out, worktree: p.worktree }))
+  // Stored before the first spawn, because the fence and the sandbox of a verifier depend on it.
+  await setPhase($, run.runId, 'preparing', { parts, commit: prepared.commit, sandbox: !!prepared.sandbox?.available, costBefore: await sessionCost($) })
+  for (const [index, part] of parts.entries()) {
+    try {
+      const started = await $.agent.spawn({
+        subagentType: verifierType, prompt: await $.fs.read(part.out + '/prompt.md'), cwd: part.worktree,
+        description: 'slop-verify: verifier ' + (index + 1) + ' of ' + parts.length,
+      })
+      if (started.deny !== undefined) throw new Error(started.deny)
+      agentPart.set(started.agentId, { runId: run.runId, index })
+      await changePart($, run.runId, index, { agentId: started.agentId })
+    } catch (err) {
+      await changePart($, run.runId, index, { status: 'failed', error: 'Could not start verifier ' + (index + 1) + ': ' + String(err) })
+    }
+  }
+  await setPhase($, run.runId, 'spawned', { spawnedAt: await $.clock.now() })
+}
+
+// `rest` is the status of the verifiers that have not ended.
+async function finishRun($: any, seen: SubRun, rest: 'completed' | 'stopped', reason?: string) {
+  const run = (await setPhase($, seen.runId, 'finishing')) ?? seen
+  if (!run.parts) {
+    await writeFallback($, run, 'an older version of slop-verify started it')
     await setPhase($, run.runId, 'finished')
     return
   }
-  agentRun.set(spawned.agentId, run.runId)
-  await setPhase($, run.runId, 'spawned', {
-    agentId: spawned.agentId, worktree: prepared.worktree, commit: prepared.commit,
-    sandbox: !!prepared.sandbox?.available, spawnedAt: await $.clock.now(), costBefore,
-  })
-}
-
-async function finishRun($: any, run: SubRun, status: 'completed' | 'failed' | 'stopped', reason?: string) {
-  await setPhase($, run.runId, 'finishing')
   const cost = typeof run.costBefore === 'number' && typeof run.costAfter === 'number' ? run.costAfter - run.costBefore : undefined
-  const argv = ['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out, '--agent-status', status,
-    ...(cost !== undefined ? ['--cost-usd', cost.toFixed(4)] : []), ...(reason ? ['--reason', reason] : [])]
+  const why = [reason, ...run.parts.map(p => p.error)].filter(Boolean).join(' ')
+  const argv = ['node', $.plugin.root + '/scripts/verify-findings.mjs', 'finish', '--out', run.out,
+    '--agents', run.parts.map(p => p.status ?? rest).join(','),
+    ...(cost !== undefined ? ['--cost-usd', cost.toFixed(4)] : []), ...(why ? ['--reason', why] : [])]
   try {
     for (;;) {
       const r = await $.process.run(argv, { cwd: run.cwd, timeoutMs: 10 * 60_000 })
@@ -259,15 +279,15 @@ async function tick($: any) {
           await writeFallback($, run, 'the previous session ended before verification could start')
           await setPhase($, run.runId, 'finished')
         } else if (run.phase === 'spawned' || run.phase === 'finishing') {
-          await finishRun($, run, 'stopped', 'The previous session ended, so the verifier stopped.')
+          await finishRun($, run, 'stopped', 'The previous session ended, so the verifiers stopped.')
         }
         continue
       }
       if (run.phase === 'queued') await startRun($, run)
       else if (run.phase === 'spawned' && !run.late && now - (run.spawnedAt ?? run.phaseAt) > SUB_MAX_MS) {
         await updateRun($, run.runId, r => (r ? { ...r, late: true } : undefined))
-        await finishRun($, run, 'stopped', 'The verifier did not finish within ' + SUB_MAX_MS / 60000 + ' minutes, so this was delivered without waiting for its result (the verifier is still running).')
-      } else if (run.phase === 'reported') await finishRun($, run, run.agentStatus ?? 'completed')
+        await finishRun($, run, 'stopped', 'Not every verifier finished within ' + SUB_MAX_MS / 60000 + ' minutes, so this was delivered without waiting for the rest (they are still running).')
+      } else if (run.phase === 'spawned' && (run.parts ?? []).every(p => p.status)) await finishRun($, run, 'completed')
       else if ((run.phase === 'preparing' || run.phase === 'finishing') && now - run.phaseAt > STUCK_MS) {
         await writeFallback($, run, (run.phase === 'preparing' ? 'preparation' : 'the checks') + ' did not finish within ' + STUCK_MS / 60000 + ' minutes')
         await setPhase($, run.runId, 'finished')
@@ -362,13 +382,14 @@ export const register: Register = (on) => {
 
   on('tool.call', async ($, e, next) => {
     if (e.agentId === undefined) return next(e)
-    const run = await runOfAgent($, e.agentId)
-    if (!run) return next(e)
+    const mine = await partOfAgent($, e.agentId)
+    if (!mine) return next(e)
+    const { worktree } = mine.part
     const input = e as any
     if (e.tool === 'Bash' && (await $.env.get('OS')) === 'Windows_NT') return { deny: GUIDE_BASH }
     const key = PATH_KEYS[e.tool]
-    if (key && run.worktree && typeof input[key] === 'string' && !isInside(run.worktree, input[key])) {
-      return { deny: guideOutside(run.worktree) }
+    if (key && typeof input[key] === 'string' && !isInside(worktree, input[key])) {
+      return { deny: guideOutside(worktree) }
     }
     if ((e.tool === 'PowerShell' || e.tool === 'Bash') && input.run_in_background) return { deny: GUIDE_BG }
     if (e.tool === 'PowerShell' && typeof input.command === 'string' && looksLikeBash(input.command)) return { deny: GUIDE_GITBASH }
@@ -377,12 +398,12 @@ export const register: Register = (on) => {
 
   on('tool.run', { tool: /^(PowerShell|Bash)$/ }, async ($, e, next) => {
     if (e.agentId === undefined) return next(e)
-    const run = await runOfAgent($, e.agentId)
-    if (!run || !run.sandbox) return next(e)
+    const mine = await partOfAgent($, e.agentId)
+    if (!mine?.run.sandbox) return next(e)
     const input = e as any
     const timeoutMs = Math.min(Math.max(Number(input.timeout) || 120_000, 1000), 540_000)
-    const r = await $.process.run(['node', $.plugin.root + '/scripts/sandbox-exec.mjs', '--spec', run.out + '/sandbox.json',
-      '--timeout-ms', String(timeoutMs), '--log', run.out + '/raw/commands.jsonl'], { stdin: String(input.command ?? ''), timeoutMs: 600_000 })
+    const r = await $.process.run(['node', $.plugin.root + '/scripts/sandbox-exec.mjs', '--spec', mine.part.out + '/sandbox.json',
+      '--timeout-ms', String(timeoutMs), '--log', mine.part.out + '/raw/commands.jsonl'], { stdin: String(input.command ?? ''), timeoutMs: 600_000 })
     const res = lastJson(r.stdout)
     if (!res || res.unavailable) return { deny: 'slop-verify: could not run in the sandbox: ' + (res?.unavailable ?? r.stderr.slice(-800)) }
     const stderr = [res.stderr, res.code ? 'Exit code ' + res.code : ''].filter(Boolean).join('\n')
@@ -414,15 +435,13 @@ export const register: Register = (on) => {
 
   on('agent.report', async ($, e, next) => {
     const r = await next(e)
-    const mine = await runOfAgent($, e.agentId)
+    const mine = await partOfAgent($, e.agentId)
     if (mine) {
       // Not $.prompt.submit here: the engine refuses it while this hook holds the turn,
       // and skips the hook. The tick delivers.
-      await $.fs.write(mine.out + '/raw/final.txt', e.text)
+      await $.fs.write(mine.part.out + '/raw/final.txt', e.text)
       const costAfter = await sessionCost($)
-      if (mine.phase === 'spawned' && !mine.late) {
-        await setPhase($, mine.runId, 'reported', { agentStatus: e.status, ...(costAfter !== undefined ? { costAfter } : {}) })
-      }
+      await changePart($, mine.run.runId, mine.index, { status: e.status }, costAfter !== undefined ? { costAfter } : {})
       return { consumed: 'slop-verify: the verifier report will arrive in a new message after the checks' }
     }
     const answer = answers.get(e.agentId)

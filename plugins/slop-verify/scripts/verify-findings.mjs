@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseFindings } from './parse-findings.mjs';
@@ -118,19 +119,18 @@ const SEVERITY_NEEDS = {
   Nit: {},
 };
 
-function severityProblem(v, noCommands) {
+function severityProblem(run, v) {
   if (!Object.hasOwn(SEVERITY_NEEDS, v.severity)) {
     return 'severity=' + JSON.stringify(v.severity) + ' is not one of ' + Object.keys(SEVERITY_NEEDS).join(', ');
   }
   const missed = Object.entries(SEVERITY_NEEDS[v.severity]).filter(([k, allowed]) => !allowed.includes(v[k]))
     .map(([k]) => k + '=' + JSON.stringify(v[k]));
-  if (noCommands && ['L2', 'L3'].includes(v.proof)) missed.push('proof=' + JSON.stringify(v.proof) + ' but no command was run');
+  if (run.parts[v.part - 1].checks.noCommands && ['L2', 'L3'].includes(v.proof)) missed.push('proof=' + JSON.stringify(v.proof) + ' but no command was run');
   return missed.length ? 'reported as ' + v.severity + ', but the proof does not support it: ' + missed.join(', ') : '';
 }
 
-function validateVerdicts(v, reviewIds, noCommands) {
+function validateVerdicts(run, v, reviewIds) {
   const problems = [];
-  if (!Array.isArray(v)) return { problems: ['verdicts is not an array'], missing: reviewIds };
   const enums = {
     origin: ['review', 'new'], event: ['reproduced', 'not_reproduced', 'unproven'],
     harm: ['yes', 'conditional', 'none', 'unproven'], proof: ['L0', 'L1', 'L2', 'L3'],
@@ -147,7 +147,7 @@ function validateVerdicts(v, reviewIds, noCommands) {
     for (const k of ['location', 'note']) {
       if (typeof x[k] !== 'string' || !x[k].trim()) problems.push('id ' + x.id + ': ' + k + '=' + JSON.stringify(x[k]));
     }
-    const p = severityProblem(x, noCommands);
+    const p = severityProblem(run, x);
     if (p) problems.push('id ' + x.id + ': ' + p);
   }
   const got = new Set(v.filter(x => x.origin === 'review').map(x => x.id));
@@ -163,12 +163,21 @@ const RERUN_CALL_MS = 5 * 60_000;
 const RERUN_TOTAL_MS = 20 * 60_000;
 
 function runInSandbox(out, command) {
-  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--spec', path.join(out, 'sandbox.json'),
-    '--timeout-ms', String(COMMAND_MS), '--log', path.join(out, 'raw', 'reruns.jsonl')], { windowsHide: true, encoding: 'utf8', maxBuffer: 1 << 28, input: command });
-  const line = (r.stdout || '').trim().split('\n').filter(l => l.startsWith('{')).pop();
-  const res = line ? JSON.parse(line) : { unavailable: (r.stderr || '').slice(-300) };
-  if (res.unavailable !== undefined) throw new Error('the sandbox did not run the repro: ' + res.unavailable);
-  return { code: res.code, timedOut: res.timedOut, ms: res.ms, tail: (res.stdout + '\n' + res.stderr).trim().slice(-1500) };
+  const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'sandbox-exec.mjs'), '--spec', path.join(out, 'sandbox.json'),
+    '--timeout-ms', String(COMMAND_MS), '--log', path.join(out, 'raw', 'reruns.jsonl')], { windowsHide: true });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', d => { stdout += d; });
+  child.stderr.setEncoding('utf8').on('data', d => { stderr += d; });
+  child.stdin.end(command);
+  return new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', () => {
+      const line = stdout.trim().split('\n').filter(l => l.startsWith('{')).pop();
+      const res = line ? JSON.parse(line) : { unavailable: stderr.slice(-300) };
+      if (res.unavailable !== undefined) reject(new Error('the sandbox did not run the repro: ' + res.unavailable));
+      else resolve({ code: res.code, timedOut: res.timedOut, ms: res.ms, tail: (res.stdout + '\n' + res.stderr).trim().slice(-1500) });
+    });
+  });
 }
 
 // A link could lead the copy below out of the workspace.
@@ -187,7 +196,8 @@ function changedInControl(wt, dir) {
 }
 
 // The same command runs twice, so only the control can explain a different result.
-function rerunProof(out, wt, v) {
+async function rerunProof(part, v) {
+  const wt = part.worktree;
   const isText = s => typeof s === 'string' && s.trim() !== '';
   const result = { confirmed: false, runs: [] };
   const no = why => ({ ...result, why });
@@ -196,7 +206,7 @@ function rerunProof(out, wt, v) {
   const dir = path.resolve(wt, v.control);
   const late = 'the repro did not finish within ' + COMMAND_MS / 1000 + ' seconds';
   try {
-    const plain = runInSandbox(out, v.repro);
+    const plain = await runInSandbox(part.out, v.repro);
     result.runs.push(plain);
     if (plain.timedOut) return no(late);
     if (plain.code === 0) return no('the repro passes on the reviewed code');
@@ -204,7 +214,7 @@ function rerunProof(out, wt, v) {
     result.control = changedInControl(wt, dir);
     if (!result.control.length) return no('the control has no changed copy of a tracked file');
     for (const f of result.control) fs.copyFileSync(path.join(dir, f), path.join(wt, f));
-    const fixed = runInSandbox(out, v.repro);
+    const fixed = await runInSandbox(part.out, v.repro);
     result.runs.push(fixed);
     if (fixed.timedOut) return no(late + ' with the control');
     if (fixed.code !== 0) return no('the repro still fails with the control (exit code ' + fixed.code + ')');
@@ -217,41 +227,46 @@ function rerunProof(out, wt, v) {
 }
 
 // Returns true while proofs are left, so that the caller can call finish again.
-function rerunProofs(run, out, verdicts, blocked, callMs) {
-  run.rerunStartedAt ||= Date.now();
-  const left = verdicts.filter(v => v.severity === 'Important' && !severityProblem(v, run.checks.noCommands) && !run.reruns[v.id]);
+async function rerunProofs(run, part, verdicts, callMs, saveRun) {
+  const left = verdicts.filter(v => v.part === part.n && v.severity === 'Important' && !severityProblem(run, v) && !run.reruns[v.id]);
+  const blocked = part.agentStatus !== 'completed' ? 'the verifier did not finish'
+    : !part.checks.head || part.checks.changedOutsideOutdir.length ? 'the workspace no longer holds the reviewed code' : '';
   const start = Date.now();
-  if (left.length && !blocked) git(run.worktree, ['checkout', '-q', '--', '.']);
+  if (left.length && !blocked) git(part.worktree, ['checkout', '-q', '--', '.']);
   for (const [i, v] of left.entries()) {
     if (i > 0 && Date.now() - start >= callMs) return true;
     const why = blocked || (Date.now() - run.rerunStartedAt > RERUN_TOTAL_MS && 'the time limit of ' + RERUN_TOTAL_MS / 60_000 + ' minutes was reached before its turn');
-    run.reruns[v.id] = why ? { confirmed: false, why } : rerunProof(out, run.worktree, v);
+    run.reruns[v.id] = why ? { confirmed: false, why } : await rerunProof(part, v);
+    saveRun();
   }
   return false;
 }
 
 const firstSentence = s => String(s || '').split(/(?<=[.。])\s/)[0].slice(0, 300);
 
+const brief = f => '#' + f.id + ' ' + f.file + ':' + f.line + ' — ' + firstSentence(f.summary);
+const isClean = part => part.agentStatus === 'completed' && part.checks.head && part.checks.changedOutsideOutdir.length === 0;
+
 function composeDelivery(run, findings, verdicts) {
   const L = [];
   const meta = 'criteria: ' + (run.policy || '?') + ', ' + (run.durationMin ?? '?') + ' min, '
     + (typeof run.costUsd === 'number' ? run.costUsd.toFixed(2) + ' USD (increase for the whole session)' : 'cost unknown')
     + ', sandbox: ' + (run.sandbox && run.sandbox.available ? 'MXC' : 'none');
-  if (Array.isArray(verdicts)) {
-    L.push('[slop-verify] A verifier that can run code checked the ' + findings.length + ' findings from the last /code-review (' + meta + ').');
+  if (verdicts.length) {
+    L.push('[slop-verify] ' + (run.parts.length > 1 ? run.parts.length + ' verifiers' : 'A verifier') + ' that can run code checked the ' + findings.length + ' findings from the last /code-review (' + meta + ').');
     if (run.status !== 'ok') {
-      L.push('Note: the verification did not pass its checks (status: ' + run.status + '). ' + JSON.stringify(run.checks || {}));
+      L.push('Note: the verification did not pass its checks (status: ' + run.status + '). ' + JSON.stringify({ ...run.checks, verifiers: run.parts.filter(p => !isClean(p)).map(p => ({ n: p.n, agentStatus: p.agentStatus, ...p.checks })) }));
     }
     for (const n of run.notes || []) L.push('Note: ' + n);
     const reruns = Object.values(run.reruns || {});
     if (reruns.length) L.push('A script ran the proofs of the Important findings again. It confirmed ' + reruns.filter(r => r.confirmed).length + ' of ' + reruns.length + '.');
     L.push('"Proven Important" and "Important (harm unproven, execution environment)" are to be fixed.',
-      'For "Unproven or contract unknown", do not decide by yourself whether to fix or skip. Ask the user to decide (unproven is not evidence of being wrong).',
+      'For "Unproven or contract unknown" and "Not verified", do not decide by yourself whether to fix or skip. Ask the user to decide (unproven is not evidence of being wrong).',
       '"Nit" may be skipped. Its basis can serve as the reason for skipping (Review notes).', '');
     const byId = new Map(findings.map(f => [f.id, f]));
     const open = v => v.event === 'unproven' || v.harm === 'unproven' || v.contract_unknown === true;
-    const rerun = v => (v.severity === 'Important' && !severityProblem(v, run.checks.noCommands) ? run.reruns?.[v.id] : undefined);
-    const problem = v => severityProblem(v, run.checks.noCommands)
+    const rerun = v => (v.severity === 'Important' && !severityProblem(run, v) ? run.reruns?.[v.id] : undefined);
+    const problem = v => severityProblem(run, v)
       || (rerun(v) && !rerun(v).confirmed ? 'reported as Important, but the re-run did not confirm it: ' + rerun(v).why : '');
     const sec = (title, list) => {
       if (!list.length) return;
@@ -272,6 +287,8 @@ function composeDelivery(run, findings, verdicts) {
     sec('Proven Important (to fix)', rv.filter(v => v.severity === 'Important' && !problem(v)));
     sec('Important (harm unproven, execution environment; to fix; state that the harm is unproven)', rv.filter(v => v.severity === 'Important-env' && !problem(v)));
     sec('Unproven or contract unknown (needs a human decision)', rv.filter(v => problem(v) || (v.severity === 'Nit' && open(v))));
+    const missing = findings.filter(f => run.checks.missingIds.includes(f.id));
+    if (missing.length) L.push('## Not verified (no verdict)', ...missing.map(f => '- ' + brief(f)), '');
     sec('Nit (may be skipped)', rv.filter(v => v.severity === 'Nit' && !problem(v) && !open(v)));
     sec('Other problems found during verification', verdicts.filter(v => v.origin === 'new'));
   } else {
@@ -402,8 +419,25 @@ function reproTexts(py) {
 }
 
 function printRun(run) {
-  console.log(JSON.stringify({ status: run.status, out: run.out, worktree: run.worktree, commit: run.commit,
-    sandbox: run.sandbox, summary: run.summary, checks: run.checks, error: run.error, keptWorktree: run.keptWorktree }, null, 2));
+  console.log(JSON.stringify({ status: run.status, out: run.out, parts: run.parts.map(({ n, out, worktree }) => ({ n, out, worktree })), commit: run.commit,
+    sandbox: run.sandbox, summary: run.summary, checks: run.checks, error: run.error, keptWorktrees: run.keptWorktrees }, null, 2));
+}
+
+const PER_VERIFIER = 4;
+const MAX_VERIFIERS = Math.min(6, Math.max(1, Math.floor(os.availableParallelism() * 3 / 4)));
+
+// Neighbours go to the same verifier, because they often share the setup and the cause.
+function shareOut(findings, parallel, perVerifier) {
+  const line = f => Number(f.line) || 0;
+  const sorted = [...findings].sort((a, b) => String(a.file).localeCompare(String(b.file)) || line(a) - line(b));
+  const n = Math.max(1, Math.min(parallel, Math.ceil(sorted.length / perVerifier)));
+  return Array.from({ length: n }, (_, i) => sorted.slice(Math.round(i * sorted.length / n), Math.round((i + 1) * sorted.length / n)));
+}
+
+function othersText(others) {
+  if (!others.length) return '';
+  return ['', 'Other verifiers check the findings below at the same time, each in its own copy. Leave these findings to them, and do not report them as new problems.',
+    'Their commands run on the same machine, so do not draw conclusions from absolute run times.', '', ...others.map(f => '- ' + brief(f)), ''].join('\n');
 }
 
 async function prepare(argv) {
@@ -413,10 +447,9 @@ async function prepare(argv) {
   const id = a['run-id'] || newRunId();
   const workRoot = slash(path.resolve(a['work-root']));
   const out = slash(path.resolve(a.out || path.join(workRoot, 'runs', id)));
-  const wt = slash(path.join(workRoot, 'worktrees', id));
-  const run = { runId: id, startedAt: new Date().toISOString(), repo, worktree: wt, out, args: a, status: 'preparing', checks: {} };
+  const run = { runId: id, startedAt: new Date().toISOString(), repo, out, args: a, status: 'preparing', parts: [], checks: {} };
   const saveRun = () => fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(run, null, 2) + '\n');
-  fs.mkdirSync(path.join(out, 'raw'), { recursive: true });
+  fs.mkdirSync(out, { recursive: true });
   let findings = [];
   try {
     let input;
@@ -435,38 +468,46 @@ async function prepare(argv) {
     run.original = { before: originalState(repo) };
     saveRun();
 
-    git(repo, ['worktree', 'add', '--detach', wt, run.commit]);
-    if (setup.submodules) git(wt, ['submodule', 'update', '--init']);
     run.setup = setup;
-    run.copiedIgnored = copyIgnored(setup.copyIgnored, repo, wt);
-    run.python = setup.python ? { python: setup.python, pythonpath: slash(path.join(wt, setup.pythonpath)) } : null;
-
     run.sandbox = sandboxProbe(workRoot);
-    const spec = { ...sandboxSpec(setup, repo, wt, run.python), sdkDir: run.sandbox.sdkDir, wholeDrive: !!run.sandbox.wholeDrive };
-    if (spec.wholeDrive) {
+    if (run.sandbox.wholeDrive) {
       run.notes = ['The sandbox let the verifier read the whole system drive, because PowerShell did not start without that. PowerShell 7.7 or later should not need it.'];
     }
-    fs.writeFileSync(path.join(out, 'sandbox.json'), JSON.stringify(spec, null, 2) + '\n');
-
     run.policyPath = slash(a.policy ? path.resolve(a.policy) : path.join(ROOT, 'policy', 'REVIEW.md'));
     const policy = fs.readFileSync(run.policyPath, 'utf8');
     run.policy = policy.split(/\r?\n/)[0].replace(/^#\s*/, '');
     const template = fs.readFileSync(path.join(ROOT, 'templates', 'wrapper.md'), 'utf8');
     run.wrapper = template.split(/\r?\n/)[0].replace(/^#\s*/, '');
-    const vals = {
-      WORKTREE: wt, OUTDIR: wt + '/slop-exp', COMMIT: run.commit, PYTHON_ENV: pythonText(run.python),
-      SANDBOX: sandboxText(run.sandbox, wt), REPO_RULES: setup.rules.map(r => '- ' + r).join('\n'),
-      NEXT_ID: String(Math.max(...reviewIds) + 1), POLICY: policy.trim(), SCOPE: a.scope,
-      FINDINGS: JSON.stringify(findings, null, 2), ...reproTexts(run.python),
-    };
-    fs.writeFileSync(path.join(out, 'prompt.md'), template.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vals ? vals[k] : m)));
+
+    const groups = shareOut(findings, Number(a.parallel) || MAX_VERIFIERS, Number(a['per-verifier']) || PER_VERIFIER);
+    for (const [i, group] of groups.entries()) {
+      const wt = slash(path.join(workRoot, 'worktrees', id + '-' + (i + 1)));
+      const part = { n: i + 1, ids: group.map(f => f.id), out: out + '/parts/' + (i + 1), worktree: wt };
+      run.parts.push(part);
+      fs.mkdirSync(path.join(part.out, 'raw'), { recursive: true });
+      git(repo, ['worktree', 'add', '--detach', wt, run.commit]);
+      if (setup.submodules) git(wt, ['submodule', 'update', '--init']);
+      part.copiedIgnored = copyIgnored(setup.copyIgnored, repo, wt);
+      const python = setup.python ? { python: setup.python, pythonpath: slash(path.join(wt, setup.pythonpath)) } : null;
+      const spec = { ...sandboxSpec(setup, repo, wt, python), sdkDir: run.sandbox.sdkDir, wholeDrive: !!run.sandbox.wholeDrive };
+      fs.writeFileSync(path.join(part.out, 'sandbox.json'), JSON.stringify(spec, null, 2) + '\n');
+      const vals = {
+        WORKTREE: wt, OUTDIR: wt + '/slop-exp', COMMIT: run.commit, PYTHON_ENV: pythonText(python),
+        SANDBOX: sandboxText(run.sandbox, wt), REPO_RULES: setup.rules.map(r => '- ' + r).join('\n'),
+        // Each verifier has 100 ids for new problems, so that two of them do not use the same one.
+        NEXT_ID: String(Math.max(...reviewIds) + 1 + 100 * i), POLICY: policy.trim(), SCOPE: a.scope,
+        OTHERS: othersText(findings.filter(f => !part.ids.includes(f.id))),
+        FINDINGS: JSON.stringify(group, null, 2), ...reproTexts(python),
+      };
+      fs.writeFileSync(path.join(part.out, 'prompt.md'), template.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vals ? vals[k] : m)));
+    }
     run.status = 'prepared';
   } catch (e) {
     run.status = 'failed';
     run.error = String(e && e.stack || e);
     run.durationMin = 0;
-    if (fs.existsSync(wt)) run.keptWorktree = wt;
-    try { fs.writeFileSync(path.join(out, 'delivery.md'), composeDelivery(run, findings, null)); }
+    run.keptWorktrees = run.parts.map(p => p.worktree).filter(p => fs.existsSync(p));
+    try { fs.writeFileSync(path.join(out, 'delivery.md'), composeDelivery(run, findings, [])); }
     catch (e2) { run.deliveryError = String(e2 && e2.stack || e2); }
   } finally {
     saveRun();
@@ -488,7 +529,7 @@ function verdictsFromText(text) {
 }
 
 function parseFinishArgs(argv) {
-  const a = { 'agent-status': 'completed' };
+  const a = {};
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--keep') { a.keep = true; continue; }
@@ -496,27 +537,44 @@ function parseFinishArgs(argv) {
     a[k.slice(2)] = argv[++i];
   }
   if (!a.out) throw new Error('--out is required');
-  if (!['completed', 'failed', 'stopped'].includes(a['agent-status'])) throw new Error('--agent-status must be completed, failed or stopped');
   return a;
 }
 
 // Runs once, before the re-runs: they run commands of the verifier in the same workspace.
-function collect(run, out) {
-  const wt = run.worktree;
-  run.checks.worktree = fs.existsSync(wt);
-  if (!run.checks.worktree) {
-    run.checks.head = false;
-    run.checks.changedOutsideOutdir = ['(worktree missing: ' + wt + ')'];
-    return;
-  }
-  run.checks.head = git(wt, ['rev-parse', 'HEAD']) === run.commit;
-  const status = git(wt, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean);
-  run.checks.changedOutsideOutdir = status.filter(l => !l.slice(3).startsWith('slop-exp/'));
+function collect(run, part) {
+  const wt = part.worktree;
   const work = path.join(wt, 'slop-exp');
-  if (fs.existsSync(work)) fs.cpSync(work, path.join(out, 'work'), { recursive: true });
+  const exists = fs.existsSync(wt);
+  const status = exists ? git(wt, ['status', '--porcelain', '--untracked-files=all']).split('\n').filter(Boolean) : [];
+  part.checks = {
+    head: exists && git(wt, ['rev-parse', 'HEAD']) === run.commit,
+    changedOutsideOutdir: exists ? status.filter(l => !l.slice(3).startsWith('slop-exp/')) : ['(worktree missing: ' + wt + ')'],
+    // sandbox-exec.mjs adds one line to this log per command.
+    noCommands: !!run.sandbox.available && !fs.existsSync(path.join(part.out, 'raw', 'commands.jsonl')),
+  };
+  if (fs.existsSync(work)) fs.cpSync(work, path.join(part.out, 'work'), { recursive: true });
   for (const f of ['report.md', 'verdicts.json']) {
-    if (fs.existsSync(path.join(work, f))) fs.copyFileSync(path.join(work, f), path.join(out, f));
+    if (fs.existsSync(path.join(work, f))) fs.copyFileSync(path.join(work, f), path.join(part.out, f));
   }
+}
+
+function readVerdicts(part) {
+  const read = name => { try { return fs.readFileSync(path.join(part.out, name), 'utf8'); } catch { return ''; } };
+  const found = verdictsFromText(read('verdicts.json')) || verdictsFromText(read('raw/final.txt')) || [];
+  return found.filter(v => v && typeof v === 'object').map(v => ({ ...v, part: part.n }));
+}
+
+function checkOriginal(run) {
+  const c = compareOriginal(run.repo, run.original.before);
+  run.original.after = c.after;
+  run.checks.original = { unchanged: c.unchanged, headMoved: c.headMoved, refChanged: c.refChanged, changed: c.changed };
+  if (c.unchanged) return true;
+  const what = [c.headMoved ? 'HEAD moved' : '', c.refChanged ? 'the branch changed' : '',
+    c.changed.length ? 'files: ' + c.changed.slice(0, 10).join(', ') + (c.changed.length > 10 ? ' and more' : '') : ''].filter(Boolean).join('; ');
+  run.notes.push('The original checkout changed during verification (' + what + '). ' + (run.sandbox.available
+    ? 'Inference: the sandbox keeps the verifier\'s commands from writing to the original checkout, so something other than the verifier likely made the change.'
+    : 'There is no sandbox, so we cannot rule out that the verifier made the change.'));
+  return !!run.sandbox.available;
 }
 
 async function finish(argv) {
@@ -524,98 +582,74 @@ async function finish(argv) {
   const out = slash(path.resolve(a.out));
   const run = JSON.parse(fs.readFileSync(path.join(out, 'run.json'), 'utf8'));
   const saveRun = () => fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(run, null, 2) + '\n');
-  const wt = run.worktree;
-  let findings = [];
-  let verdicts = null;
-  let keep = !!a.keep;
-  run.agentStatus = a['agent-status'];
+  const statuses = a.agents ? a.agents.split(',') : run.parts.map(() => 'completed');
+  if (statuses.length !== run.parts.length || !statuses.every(s => ['completed', 'failed', 'stopped'].includes(s))) {
+    throw new Error('--agents needs completed, failed or stopped for each of the ' + run.parts.length + ' verifiers');
+  }
   if (a['cost-usd'] !== undefined) run.costUsd = Number(a['cost-usd']);
-  if (a.reason && !run.reruns) (run.notes ||= []).push(a.reason);
-  run.checks ||= {};
-  let left = false;
+  let findings = [];
+  let verdicts = [];
+  let keep = () => true;
   try {
     findings = JSON.parse(fs.readFileSync(path.join(out, 'findings.json'), 'utf8'));
-    const reviewIds = findings.map(f => f.id);
-    const finalPath = path.join(out, 'raw', 'final.txt');
-    if (fs.existsSync(finalPath)) run.finalText = fs.readFileSync(finalPath, 'utf8');
+    run.parts.forEach((p, i) => { p.agentStatus = statuses[i]; });
+    for (const p of run.parts) if (!p.checks) collect(run, p);
+    verdicts = run.parts.flatMap(readVerdicts);
+    const v = validateVerdicts(run, verdicts, findings.map(f => f.id));
+    run.checks = { verdictProblems: v.problems, missingIds: v.missing };
 
-    if (!run.reruns) collect(run, out);
-    try { verdicts = JSON.parse(fs.readFileSync(path.join(out, 'verdicts.json'), 'utf8')); }
-    catch { verdicts = verdictsFromText(run.finalText || ''); if (verdicts) run.checks.verdictsFrom = 'final answer'; }
-    const sandboxed = !!(run.sandbox && run.sandbox.available);
-    run.checks.noCommands = sandboxed && !fs.existsSync(path.join(out, 'raw', 'commands.jsonl'));
-    const v = validateVerdicts(verdicts, reviewIds, run.checks.noCommands);
-    run.checks.verdictProblems = v.problems;
-    run.checks.missingIds = v.missing;
-
-    if (sandboxed && Array.isArray(verdicts)) {
-      const blocked = run.agentStatus !== 'completed' ? 'the verifier did not finish'
-        : !run.checks.head || run.checks.changedOutsideOutdir.length ? 'the workspace no longer holds the reviewed code' : '';
+    if (run.sandbox.available) {
       run.reruns ||= {};
+      run.rerunStartedAt ||= Date.now();
       saveRun();
-      left = rerunProofs(run, out, verdicts, blocked, Number(a['rerun-ms'] ?? RERUN_CALL_MS));
-      if (left) { run.status = 'rerunning'; return; }
-    } else if (Array.isArray(verdicts) && verdicts.some(v => v.severity === 'Important')) {
-      (run.notes ||= []).push('The proofs were not run again, because there is no sandbox.');
-    }
-
-    let originalOk = true;
-    if (run.original && run.original.before) {
-      const c = compareOriginal(run.repo, run.original.before);
-      run.original.after = c.after;
-      run.checks.original = { unchanged: c.unchanged, headMoved: c.headMoved, refChanged: c.refChanged, changed: c.changed };
-      if (!c.unchanged) {
-        const what = [c.headMoved ? 'HEAD moved' : '', c.refChanged ? 'the branch changed' : '',
-          c.changed.length ? 'files: ' + c.changed.slice(0, 10).join(', ') + (c.changed.length > 10 ? ' and more' : '') : ''].filter(Boolean).join('; ');
-        if (sandboxed) {
-          (run.notes ||= []).push('The original checkout changed during verification (' + what + '). Inference: the sandbox keeps the verifier\'s commands from writing to the original checkout, so something other than the verifier likely made the change.');
-        } else {
-          originalOk = false;
-          (run.notes ||= []).push('The original checkout changed during verification (' + what + '). There is no sandbox, so we cannot rule out that the verifier made the change.');
-        }
+      const callMs = Number(a['rerun-ms'] ?? RERUN_CALL_MS);
+      const left = await Promise.all(run.parts.map(p => rerunProofs(run, p, verdicts, callMs, saveRun)));
+      if (left.some(Boolean)) {
+        run.status = 'rerunning';
+        saveRun();
+        printRun(run);
+        return;
       }
     }
-    const ok = run.agentStatus === 'completed' && run.checks.head && run.checks.changedOutsideOutdir.length === 0
-      && verdicts && v.problems.length === 0 && v.missing.length === 0 && originalOk;
-    run.status = ok ? 'ok' : (Array.isArray(verdicts) ? 'invalid' : 'failed');
-    if (!ok) keep = true;
-    if (Array.isArray(verdicts)) {
-      const count = s => verdicts.filter(x => x.severity === s).length;
-      run.summary = { Important: count('Important'), 'Important-env': count('Important-env'), Nit: count('Nit'),
-        new: verdicts.filter(x => x.origin === 'new').length, confirmed: Object.values(run.reruns || {}).filter(r => r.confirmed).length };
-    } else verdicts = null;
-    if (run.agentStatus !== 'completed') run.error = 'the verifier did not finish (' + run.agentStatus + ')';
+
+    run.notes ||= [];
+    if (a.reason) run.notes.push(a.reason);
+    for (const p of run.parts) {
+      if (p.agentStatus !== 'completed') run.notes.push('Verifier ' + p.n + ' of ' + run.parts.length + ' did not finish (' + p.agentStatus + ').');
+    }
+    if (!run.sandbox.available && verdicts.some(x => x.severity === 'Important')) run.notes.push('The proofs were not run again, because there is no sandbox.');
+    const originalOk = checkOriginal(run);
+    const ok = originalOk && run.parts.every(isClean) && !v.problems.length && !v.missing.length;
+    run.status = ok ? 'ok' : verdicts.length ? 'invalid' : 'failed';
+    keep = p => a.keep || !originalOk || !isClean(p);
+    const count = s => verdicts.filter(x => x.severity === s).length;
+    run.summary = { Important: count('Important'), 'Important-env': count('Important-env'), Nit: count('Nit'),
+      new: verdicts.filter(x => x.origin === 'new').length, confirmed: Object.values(run.reruns || {}).filter(r => r.confirmed).length };
+    if (!verdicts.length) run.error = 'no verifier gave a verdict';
+    fs.writeFileSync(path.join(out, 'verdicts.json'), JSON.stringify(verdicts, null, 2) + '\n');
+    const reports = run.parts.filter(p => fs.existsSync(path.join(p.out, 'report.md')))
+      .map(p => '# Verifier ' + p.n + ' of ' + run.parts.length + ' (findings ' + p.ids.join(', ') + ')\n\n' + fs.readFileSync(path.join(p.out, 'report.md'), 'utf8'));
+    fs.writeFileSync(path.join(out, 'report.md'), reports.join('\n\n'));
   } catch (e) {
     run.status = 'failed';
     run.error = String(e && e.stack || e);
-    keep = true;
-  } finally {
-    if (left) {
-      saveRun();
-      printRun(run);
-      return;
-    }
-    run.durationMin = +((Date.now() - Date.parse(run.startedAt)) / 60000).toFixed(1);
-    run.finishedAt = new Date().toISOString();
-    if (fs.existsSync(wt)) {
-      if (keep) run.keptWorktree = wt;
-      else {
-        git(run.repo, ['worktree', 'remove', '--force', wt], { allowFail: true });
-        git(run.repo, ['worktree', 'prune'], { allowFail: true });
-      }
-    }
-    try { fs.writeFileSync(path.join(out, 'delivery.md'), composeDelivery(run, findings, verdicts)); }
-    catch (e) { run.deliveryError = String(e && e.stack || e); }
-    saveRun();
-    printRun(run);
   }
+  run.durationMin = +((Date.now() - Date.parse(run.startedAt)) / 60000).toFixed(1);
+  run.finishedAt = new Date().toISOString();
+  for (const p of run.parts) if (!keep(p)) git(run.repo, ['worktree', 'remove', '--force', p.worktree], { allowFail: true });
+  git(run.repo, ['worktree', 'prune'], { allowFail: true });
+  run.keptWorktrees = run.parts.map(p => p.worktree).filter(p => fs.existsSync(p));
+  try { fs.writeFileSync(path.join(out, 'delivery.md'), composeDelivery(run, findings, run.status === 'failed' ? [] : verdicts)); }
+  catch (e) { run.deliveryError = String(e && e.stack || e); }
+  saveRun();
+  printRun(run);
 }
 
 const USAGE = [
   'usage:',
   '  verify-findings.mjs prepare --repo <path> --findings <file|-> --scope <text> --work-root <dir>',
-  '      [--out <dir>] [--policy <path>] [--run-id <id>]',
-  '  verify-findings.mjs finish --out <dir> [--agent-status completed|failed|stopped]',
+  '      [--out <dir>] [--policy <path>] [--run-id <id>] [--parallel <n>] [--per-verifier <n>]',
+  '  verify-findings.mjs finish --out <dir> [--agents <completed|failed|stopped>,... one per verifier]',
   '      [--cost-usd <usd>] [--reason <text>] [--keep] [--rerun-ms <ms>]',
   '      Call finish again while it prints the status "rerunning".',
 ].join('\n');
