@@ -14,7 +14,7 @@ const answers = new Map<string, string>()
 function notice(findings: Array<Record<string, unknown>>, out: string): string {
   const by = (s: string) => findings.filter(f => f.severity === s).length
   return [
-    `[slop-verify] /code-review is done. A verifier that can run code is checking its ${findings.length} findings (important ${by('important')}, nit ${by('nit')}, pre_existing ${by('pre_existing')}) for event and harm (often 15 to 55 minutes).`,
+    `[slop-verify] /code-review is done. A verifier that can run code is checking its ${findings.length} findings (important ${by('important')}, nit ${by('nit')}, pre_existing ${by('pre_existing')}) for event and harm (often 8 to 35 minutes).`,
     'The verified report arrives in a new message as soon as it is done. Until then, do not start acting on the findings of this review.',
     `Verification record: ${out}`,
   ].join('\n')

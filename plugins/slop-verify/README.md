@@ -24,7 +24,7 @@ On the first verification, `@microsoft/mxc-sdk` is installed with `npm install` 
 
 1. Run `/code-review` in an interactive session.
 2. When the review ends, a notice that the findings are being verified arrives instead of the findings.
-3. When the verification ends, the report arrives in a new message. Verification of about 20 findings takes about 15 to 55 minutes.
+3. When the verification ends, the report arrives in a new message. Verification of about 20 findings takes about 8 to 35 minutes. The slowest verifier decides, for example one that has to prove a race condition.
 
 The findings are shared among up to 6 verifiers that work at the same time, about 4 findings each. Findings that are close to each other in the code go to the same verifier. The result is one report.
 
@@ -119,7 +119,7 @@ The records of each verification stay in `runs/<id>/` in the plugin's data folde
 - On Linux, when the sandbox cannot be used (no bubblewrap, namespaces cannot be created and so on), it also runs without a sandbox. Without a sandbox, the proofs are not run again. The first line of the report says "sandbox: none", and the reason is in `sandbox.reason` in `run.json`.
 - Inside Docker, bubblewrap cannot create namespaces under the default seccomp. Pass `--security-opt seccomp=unconfined`, or a seccomp profile that allows `clone`, `unshare`, `mount`, `umount2` and `pivot_root`. A non-root user (`--user`) and `--init` are also recommended. The tested settings are in [notes/linux-sandbox in llm-slop-research](https://github.com/shuntacurosu/llm-slop-research/tree/main/notes/linux-sandbox).
 - The verifier can read the original repository's `.git`. It can see committed content and refs.
-- The cost is how much the whole session's cost grew during the verification. About 20 findings cost around 5 USD.
+- The cost is how much the whole session's cost grew during the verification. About 20 findings cost around 8 USD. One verifier (`SLOP_VERIFY_PARALLEL=1`) costs about half of that and takes about twice as long.
 - When the session that started a verification ends, another session in the same folder delivers the findings as "unverified". It first waits about 2 minutes for a sign of life from the first session, so a verification that is still running is left alone. After 120 minutes, the report is delivered without waiting for the verifiers that are still running. Their findings are listed as not verified, and the results of the others count.
 
 ## Run the tests
