@@ -46,3 +46,33 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install Claude Code
+        run: npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code
+
+      - name: Run the Node tests
+        shell: bash
+        run: node --test "plugins/**/*.test.{js,mjs}"
+
+      - name: Run the mod tests
+        shell: bash
+        run: |
+          status=0
+          for dir in $(git ls-files 'plugins/*.test.ts' | cut -d/ -f1,2 | sort -u); do
+            claude plugin test "$dir" || status=1
+          done
+          exit "$status"

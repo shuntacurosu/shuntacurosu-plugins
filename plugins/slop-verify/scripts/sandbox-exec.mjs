@@ -15,7 +15,8 @@ const PLATFORMS = {
       'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432', 'PUBLIC', 'ALLUSERSPROFILE', 'NUMBER_OF_PROCESSORS',
       'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'PROCESSOR_LEVEL', 'PROCESSOR_REVISION', 'OS',
       'COMPUTERNAME', 'PSMODULEPATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ'],
-    trialRun: false,
+    trial: shell => ({ commandLine: '"' + shell + '" -NoLogo -NoProfile -NonInteractive -Command "exit 0"', cwd: process.env.SYSTEMROOT }),
+    mayNeedDrive: true,
     timeoutSlackMs: 0,
     ui: { allowWindows: true },
     writeCommand(spec, id, command) {
@@ -42,7 +43,7 @@ const PLATFORMS = {
   // every child, so the command would run on.
   linux: {
     envAllow: ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ'],
-    trialRun: true,
+    trial: () => ({ commandLine: 'true', cwd: '/' }),
     timeoutSlackMs: 5000,
     writeCommand(spec, id, command, timeoutMs) {
       const sh = path.join(spec.cmdDir, id + '.sh');
@@ -110,24 +111,38 @@ function spawn(m, config) {
   return { child, done, stdout: () => Buffer.concat(out).toString('utf8'), stderr: () => Buffer.concat(err).toString('utf8') };
 }
 
+// When pwsh is on PATH, MXC adds the root of the system drive to the tools, and with it everything the
+// user can read there. Versions before 7.7 may need that to start, so the probe tries without it.
+function toolPaths(m, wholeDrive) {
+  const paths = m.getAvailableToolsPolicy(process.env).readonlyPaths;
+  return wholeDrive ? paths : paths.filter(p => path.parse(p).root !== p);
+}
+
 // getPlatformSupport() on Linux checks only the bwrap version: in a default Docker container it says
 // "supported" while bwrap cannot create namespaces. There one real run decides.
-async function trialRun(m) {
-  const config = m.createConfigFromPolicy({ version: '0.8.0-alpha', filesystem: { readonlyPaths: [], readwritePaths: [] }, timeoutMs: 10000 });
-  config.process.commandLine = 'true';
-  config.process.cwd = '/';
+async function trialRun(m, shell) {
+  const config = m.createConfigFromPolicy({
+    version: '0.8.0-alpha',
+    filesystem: { readonlyPaths: toolPaths(m), readwritePaths: [] },
+    timeoutMs: 30000,
+    ...(OS.ui ? { ui: OS.ui } : {}),
+  });
+  Object.assign(config.process, OS.trial(shell));
   const s = spawn(m, config);
   const code = await s.done;
   return code === 0 ? undefined : 'a trial run in the sandbox failed: ' + (s.stderr().trim().slice(0, 500) || 'exit ' + code);
 }
 
-async function probe(sdkDir) {
+async function probe(sdkDir, shell) {
   const m = await sdk(sdkDir);
   if (m.loadError) return { available: false, reason: 'mxc-sdk not installed: ' + m.loadError };
   try {
     const s = m.getPlatformSupport();
-    const failed = !s.isSupported ? (s.reason || 'not supported') : OS.trialRun ? await trialRun(m) : undefined;
-    return { available: !failed, reason: failed, methods: s.availableMethods, tier: s.isolationTier };
+    const info = { methods: s.availableMethods, tier: s.isolationTier };
+    if (!s.isSupported) return { available: false, reason: s.reason || 'not supported', ...info };
+    const failed = await trialRun(m, shell);
+    if (failed && OS.mayNeedDrive) return { available: true, wholeDrive: failed, ...info };
+    return { available: !failed, reason: failed, ...info };
   } catch (e) { return { available: false, reason: String(e && e.message || e) }; }
 }
 
@@ -141,7 +156,7 @@ function clip(text, file) {
 
 async function main() {
   const a = parseArgs(process.argv.slice(2));
-  if (a.probe) { console.log(JSON.stringify(await probe(a['sdk-dir']))); return 0; }
+  if (a.probe) { console.log(JSON.stringify(await probe(a['sdk-dir'], a.shell))); return 0; }
   if (!a.spec) throw new Error('--spec is required');
   const spec = JSON.parse(fs.readFileSync(a.spec, 'utf8'));
   const command = fs.readFileSync(0, 'utf8');
@@ -155,11 +170,10 @@ async function main() {
 
   const id = Date.now().toString(36) + '-' + Math.random().toString(16).slice(2, 6);
   fs.mkdirSync(spec.cmdDir, { recursive: true });
-  const tools = m.getAvailableToolsPolicy(process.env);
   const config = m.createConfigFromPolicy({
     version: '0.8.0-alpha',
     filesystem: {
-      readonlyPaths: [...tools.readonlyPaths, ...(spec.ro || [])],
+      readonlyPaths: [...toolPaths(m, spec.wholeDrive), ...(spec.ro || [])],
       // Without getTemporaryFilesPolicy(), which grants the user's whole temp folder. MXC gives each
       // sandbox a private one instead.
       readwritePaths: spec.rw || [],
@@ -186,6 +200,9 @@ async function main() {
   let stderr = s.stderr();
   if (stderr.includes(TIMEOUT_MARK)) { timedOut = true; stderr = stderr.split(TIMEOUT_MARK + '\n').join(''); }
   stderr += OS.explain(code);
+  if (!spec.wholeDrive && stderr.includes('require read-only access to the root drive')) {
+    stderr += '\n[slop-verify] MXC adds the message about the root drive to every failed command. PowerShell did start here before, so look for the cause in the rest of the output.';
+  }
   if (timedOut) stderr += '\n[slop-verify] Stopped after ' + timeoutMs + ' ms (raise the timeout or split the work; max 540000).';
   const so = clip(stdout, path.join(spec.cmdDir, id + '.stdout.txt'));
   const se = clip(stderr, path.join(spec.cmdDir, id + '.stderr.txt'));
