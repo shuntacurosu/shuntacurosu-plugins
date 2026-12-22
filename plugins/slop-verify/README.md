@@ -24,7 +24,7 @@ On the first verification, `@microsoft/mxc-sdk` is installed with `npm install` 
 
 1. Run `/code-review` in an interactive session.
 2. When the review ends, a notice that the findings are being verified arrives instead of the findings.
-3. When the verification ends, the report arrives in a new message. Verification takes about 20 to 40 minutes.
+3. When the verification ends, the report arrives in a new message. Verification of about 20 findings takes about 15 to 55 minutes.
 
 The report has four sections.
 

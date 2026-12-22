@@ -1,4 +1,4 @@
-# Verifier wrapper v0.5 (slop-verify)
+# Verifier wrapper v0.6 (slop-verify)
 
 This wrapper and the "Verification criteria" below together form one instruction.
 
