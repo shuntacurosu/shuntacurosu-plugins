@@ -111,7 +111,7 @@ The records of each verification stay in `runs/<id>/` in the plugin's data folde
 
 ## Run the tests
 
-Run both commands in the root of this repository. The second one needs Node.js 22. Both use a stand-in for the sandbox, so they install nothing and start no verifier.
+Run both commands in the root of this repository. The second one needs Node.js 22. Both use a stand-in for the sandbox, so they install nothing and start no verifier. CI runs them on Linux and Windows for every pull request.
 
 ```
 claude plugin test plugins/slop-verify
